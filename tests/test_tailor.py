@@ -1,0 +1,555 @@
+"""The resume's bullets found and reworded in place, with their formatting kept, and rewrites that break a rule refused."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+
+import pytest
+from docx import Document
+from docx.oxml import OxmlElement
+from docx.shared import Pt
+from httpx import Request
+from openai import APIConnectionError
+
+from aihawk import tailor as tailor_module
+from aihawk.config import ConfigError
+from aihawk.tailor import Rewrite, _set_text, bullets_of, find_resume, match_score, new_terms, plain_text, why_not
+
+LIST_BULLET = "Built REST services in Java and Spring Boot for the telehealth platform, serving 2M patients"
+TYPED_WORDS = "Migrated the billing backend to AWS Lambda and DynamoDB, cutting costs by 30%"
+LABEL_WORDS = "Led a team of 5 engineers delivering the scheduling product end to end"
+TABLE_WORDS = "Designed React dashboards used by clinicians across 40 hospitals daily"
+
+
+def make_resume(path: Path) -> None:
+    document = Document()
+    document.add_heading("Alex Example", level=1)
+    document.add_paragraph("Staff Software Engineer, Amazon, 2021 - now")
+    # A bullet drawn by Word's list style.
+    styled = document.add_paragraph(style="List Bullet")
+    run = styled.add_run(LIST_BULLET)
+    run.font.size = Pt(10.5)
+    run.font.name = "Calibri"
+    # A bullet typed into the text, its symbol in a run of its own.
+    typed = document.add_paragraph()
+    typed.add_run("• ").font.name = "Symbol"
+    typed.add_run(TYPED_WORDS).font.size = Pt(10.5)
+    # A bold label, then the words.
+    labelled = document.add_paragraph(style="List Bullet")
+    label = labelled.add_run("Leadership: ")
+    label.bold = True
+    labelled.add_run(LABEL_WORDS)
+    # A short skills line: not reworded.
+    document.add_paragraph("Java, Python, AWS", style="List Bullet")
+    # A bullet inside a table, as resume templates do.
+    cell = document.add_table(rows=1, cols=1).cell(0, 0)
+    cell.paragraphs[0].style = document.styles["List Bullet"]
+    cell.paragraphs[0].add_run(TABLE_WORDS)
+    # A bullet holding a link: left alone.
+    linked = document.add_paragraph(style="List Bullet")
+    linked.add_run("Wrote the open source library described at ")
+    link = OxmlElement("w:hyperlink")
+    inner = OxmlElement("w:r")
+    text = OxmlElement("w:t")
+    text.text = "github.com/example"
+    inner.append(text)
+    link.append(inner)
+    linked._p.append(link)
+    document.add_paragraph("A plain paragraph that is not a bullet and is long enough to be one if it were.")
+    document.save(str(path))
+
+
+def fake_pdf(docx: Path) -> Path:
+    pdf = docx.with_suffix(".pdf")
+    pdf.write_bytes(b"%PDF-1.4")
+    return pdf
+
+
+@pytest.fixture
+def resume(tmp_path: Path) -> Path:
+    path = tmp_path / "resume" / "Alex Example.docx"
+    path.parent.mkdir()
+    make_resume(path)
+    return path
+
+
+def test_finds_the_bullets_and_only_them(resume: Path) -> None:
+    found = bullets_of(Document(str(resume)))
+    assert [bullet.text for bullet in found] == [LIST_BULLET, TYPED_WORDS, "Leadership: " + LABEL_WORDS, TABLE_WORDS]
+    assert found[1].prefix == "• "
+
+
+def test_rewording_keeps_formatting(resume: Path, tmp_path: Path) -> None:
+    document = Document(str(resume))
+    found = bullets_of(document)
+    _set_text(found[0], "Built Spring Boot REST services in Java for the telehealth platform, serving 2M patients")
+    _set_text(found[1], "Moved the billing backend to AWS Lambda and DynamoDB, cutting costs by 30%")
+    _set_text(found[2], "**Leadership:** Led 5 engineers to deliver the scheduling product from design to launch")
+    _set_text(found[3], "Built React dashboards that clinicians across 40 hospitals use daily")
+    saved = tmp_path / "out.docx"
+    document.save(str(saved))
+
+    again = Document(str(saved))
+    paragraphs = {p.text: p for p in again.paragraphs}
+    styled = paragraphs["Built Spring Boot REST services in Java for the telehealth platform, serving 2M patients"]
+    assert styled.style.name == "List Bullet"
+    assert styled.runs[0].font.size == Pt(10.5) and styled.runs[0].font.name == "Calibri"
+
+    typed = paragraphs["• Moved the billing backend to AWS Lambda and DynamoDB, cutting costs by 30%"]
+    assert typed.runs[0].text == "• " and typed.runs[0].font.name == "Symbol"
+    assert typed.runs[1].font.size == Pt(10.5)
+
+    labelled = paragraphs["Leadership: Led 5 engineers to deliver the scheduling product from design to launch"]
+    assert labelled.runs[0].text == "Leadership:" and labelled.runs[0].bold
+    assert not labelled.runs[1].bold
+
+    cell = again.tables[0].cell(0, 0).paragraphs[0]
+    assert cell.text == "Built React dashboards that clinicians across 40 hospitals use daily"
+    assert cell.style.name == "List Bullet"
+    # Nothing else moved.
+    assert "Java, Python, AWS" in paragraphs and "Staff Software Engineer, Amazon, 2021 - now" in paragraphs
+
+
+def test_a_typed_symbol_sharing_its_run_with_the_words_stays(tmp_path: Path) -> None:
+    document = Document()
+    paragraph = document.add_paragraph()
+    paragraph.add_run("• " + TYPED_WORDS)
+    (bullet,) = bullets_of(document)
+    _set_text(bullet, "Moved the billing backend to AWS Lambda and DynamoDB, cutting costs by 30%")
+    assert paragraph.text == "• Moved the billing backend to AWS Lambda and DynamoDB, cutting costs by 30%"
+
+
+@pytest.mark.parametrize(
+    ("after", "refused"),
+    [
+        ("Moved the billing backend to AWS Lambda and DynamoDB, cutting costs by 30%", ""),
+        ("Moved the billing backend to AWS Lambda and DynamoDB, cutting costs by 45%", "numbers"),
+        ("Moved billing to AWS", "too short"),
+        (TYPED_WORDS + " while mentoring engineers and leading architecture reviews across teams", "too long"),
+        ("Moved the billing backend\nto AWS Lambda and DynamoDB, cutting costs by 30%", "line break"),
+        ("", "empty"),
+    ],
+)
+def test_rewrites_that_break_a_rule_are_refused(after: str, refused: str) -> None:
+    resume_text = "Migrated the billing backend to AWS Lambda and DynamoDB, cutting costs by 30%. Team of 5."
+    why = why_not(TYPED_WORDS, after, resume_text)
+    assert (refused in why) if refused else why == ""
+
+
+def test_tailor_uses_good_rewrites_and_keeps_the_rest(resume: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_rewrite(*_: object) -> Rewrite:
+        return Rewrite(["Spring Boot"], [], {
+            1: "Built Spring Boot REST services in Java for the telehealth platform, serving 2M patients",
+            2: "Moved the billing backend to AWS Lambda and DynamoDB, cutting costs by 75%",  # an invented number
+        })
+
+    async def no_fix(*_: object) -> dict[int, str]:
+        return {}
+
+    monkeypatch.setattr(tailor_module, "rewrite", fake_rewrite)
+    monkeypatch.setattr(tailor_module, "repair", no_fix)
+    monkeypatch.setattr(tailor_module, "to_pdf", fake_pdf)
+    result = asyncio.run(tailor_module.tailor(None, "model", resume, "A Java job", "Engineer", "Acme", tmp_path / "out"))  # type: ignore[arg-type]
+    assert [after for _, after in result.changed] == ["Built Spring Boot REST services in Java for the telehealth platform, serving 2M patients"]
+    assert len(result.kept) == 1 and "numbers" in result.kept[0][1]
+    assert result.file == result.pdf == tmp_path / "out" / "Alex Example.pdf"
+    assert TYPED_WORDS in plain_text(Document(str(result.docx)))
+
+
+def test_no_description_sends_the_original(resume: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tailor_module, "to_pdf", fake_pdf)
+    result = asyncio.run(tailor_module.tailor(None, "model", resume, "", "Engineer", "Acme", tmp_path / "out"))  # type: ignore[arg-type]
+    assert result.changed == [] and plain_text(Document(str(result.docx))) == plain_text(Document(str(resume)))
+
+
+@pytest.mark.parametrize("reply", ["empty", "invalid", "unavailable"])
+def test_tailors_skills_from_experience_when_the_model_supplies_no_groups(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reply: str) -> None:
+    source = tmp_path / "resume.docx"
+    document = Document()
+    document.add_heading("Work Experience", level=1)
+    document.add_paragraph("Built database services using PostgreSQL and SQL.")
+    document.add_paragraph("Wrote reusable Python scripts for parsing application logs.")
+    document.add_heading("Skills", level=1)
+    skills = document.add_paragraph()
+    skills.add_run("Backend:").bold = True
+    skills.add_run(" Docker, Python, PostgreSQL, SQL")
+    document.save(str(source))
+
+    async def fake_structured(*_: object) -> dict[str, object]:
+        if reply == "unavailable":
+            raise APIConnectionError(request=Request("POST", "https://example.com/v1/chat/completions"))
+        if reply == "invalid":
+            return {"groups": None}
+        return {"groups": []}
+
+    monkeypatch.setenv("AIHAWK_TAILOR", "strict")
+    monkeypatch.setattr(tailor_module, "structured", fake_structured)
+    monkeypatch.setattr(tailor_module, "to_pdf", fake_pdf)
+    result = asyncio.run(tailor_module.tailor(None, "model", source, "PostgreSQL and SQL development", "Engineer", "Acme", tmp_path / "out"))
+    output = Document(str(result.docx)).paragraphs[-2:]
+    assert [paragraph.text for paragraph in output] == ["Databases: PostgreSQL, SQL", "Programming & Scripting: Python"]
+    assert all(paragraph.runs[0].bold for paragraph in output)
+    assert Document(str(source)).paragraphs[-1].text == "Backend: Docker, Python, PostgreSQL, SQL"
+    report = result.docx.with_name("changes.md")
+    tailor_module.write_changes(report, "Engineer", "Acme", "https://example.com/job", True, result)
+    text = report.read_text(encoding="utf-8-sig")
+    assert "## Skills lines changed: 2" in text
+    assert "Grouped supported skills by technical use" in text
+
+
+def test_skills_follow_the_saved_experience_rewrites_in_strict_mode(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "resume.docx"
+    document = Document()
+    document.add_paragraph("Backend engineer with FastAPI experience.")
+    document.add_heading("Professional Experience", level=1)
+    document.add_heading("Acme", level=2)
+    original = "Built billing APIs in Django for a production reporting platform."
+    rewritten = "Built billing APIs in FastAPI for a production reporting platform."
+    document.add_paragraph(original, style="List Bullet")
+    document.add_heading("Education", level=1)
+    document.add_paragraph("Kubernetes course")
+    document.add_heading("Skills", level=1)
+    document.add_paragraph("Backend: Django, Docker")
+    document.add_paragraph("Infrastructure: Kubernetes, Terraform")
+    document.save(str(source))
+
+    async def fake_rewrite(*_: object) -> Rewrite:
+        return Rewrite(["FastAPI", "Kubernetes"], [], {1: rewritten})
+
+    async def fake_structured(_client, _model, _system, user, _name, _schema, _tokens) -> dict[str, object]:
+        evidence, vocabulary = user.split("THE FINAL WORK EXPERIENCE:\n", 1)[1].split("\n\nEXISTING SKILL NAMES:\n", 1)
+        assert rewritten in evidence
+        assert original not in evidence and "Kubernetes course" not in evidence
+        assert vocabulary == "Django, Docker, Kubernetes, Terraform"
+        return {"groups": [{"label": "API Engineering", "items": ["FastAPI", "Django"]}, {"label": "Cloud", "items": ["Kubernetes"]}]}
+
+    monkeypatch.setenv("AIHAWK_TAILOR", "strict")
+    monkeypatch.setattr(tailor_module, "rewrite", fake_rewrite)
+    monkeypatch.setattr(tailor_module, "structured", fake_structured)
+    monkeypatch.setattr(tailor_module, "to_pdf", fake_pdf)
+    result = asyncio.run(tailor_module.tailor(None, "model", source, "FastAPI and Kubernetes", "Engineer", "Acme", tmp_path / "out"))
+
+    assert result.changed == [(original, rewritten)]
+    assert result.skills[0] == ("Backend: Django, Docker", "API Engineering: FastAPI")
+    output = plain_text(Document(str(result.docx)))
+    assert "API Engineering: FastAPI" in output
+    assert "Infrastructure:" not in output
+    assert "Kubernetes course" in output
+
+
+def test_skills_can_create_more_formatted_groups_than_the_original_section(monkeypatch: pytest.MonkeyPatch) -> None:
+    document = Document()
+    document.add_heading("Skills", level=1)
+    row = document.add_paragraph(style="List Bullet")
+    row.add_run("Tools:").bold = True
+    row.add_run(" Python, SQL, PostgreSQL")
+    document.add_heading("Education", level=1)
+
+    async def fake_structured(*_: object) -> dict[str, object]:
+        return {"groups": [
+            {"label": "Application Development", "items": ["Python"]},
+            {"label": "Data Modeling", "items": ["SQL", "PostgreSQL"]},
+        ]}
+
+    monkeypatch.setattr(tailor_module, "structured", fake_structured)
+    asyncio.run(tailor_module.tailor_skills(None, "model", document, "Python and SQL role", [], ["Used Python, SQL and PostgreSQL."]))
+
+    assert [p.text for p in document.paragraphs] == ["Skills", "Application Development: Python", "Data Modeling: SQL, PostgreSQL", "Education"]
+    for paragraph in document.paragraphs[1:3]:
+        assert paragraph.style.name == "List Bullet"
+        assert paragraph.runs[0].bold and not paragraph.runs[1].bold
+
+
+def test_skills_split_a_single_catch_all_model_group_by_technical_use(monkeypatch: pytest.MonkeyPatch) -> None:
+    document = Document()
+    document.add_heading("Skills", level=1)
+    document.add_paragraph("Languages: Java, SQL, Python")
+    experience = [
+        "Developed REST APIs using Java and Spring Boot.",
+        "Maintained PostgreSQL and Redis for persistence and caching.",
+        "Shipped Docker containers to Kubernetes on AWS.",
+    ]
+
+    async def fake_structured(*_: object) -> dict[str, object]:
+        return {"groups": [{"label": "Tools", "items": [
+            "REST APIs", "Java", "Spring Boot", "PostgreSQL", "Redis", "Docker", "Kubernetes", "AWS",
+        ]}]}
+
+    monkeypatch.setattr(tailor_module, "structured", fake_structured)
+    _, report = asyncio.run(tailor_module.tailor_skills(None, "model", document, "Build REST APIs", [], experience))
+
+    assert [p.text for p in document.paragraphs] == [
+        "Skills", "APIs & Service Frameworks: REST APIs, Spring Boot, Java",
+        "Databases & Caching: PostgreSQL, Redis", "Containers & Cloud: Docker, Kubernetes, AWS",
+    ]
+    assert "Separated the model's single group" in report
+
+
+@pytest.mark.parametrize("model_available", [True, False])
+def test_skills_keep_technologies_omitted_from_model_groups(monkeypatch: pytest.MonkeyPatch, model_available: bool) -> None:
+    document = Document()
+    document.add_heading("Skills", level=1)
+    document.add_paragraph("Old categories: LangChain, Docker, on-call")
+    experience = [
+        "Built AI agents with LangChain, Amazon Bedrock, LiteLLM and n8n.",
+        "Built RAG workflows using pgvector and OpenSearch.",
+        "Evaluated results with Arize AI, LangSmith and Helicone.",
+        "Integrated Shopify, Square and Shopventory using REST APIs and JSON.",
+        "Deployed Docker with GitHub Actions and Terraform, and handled on-call incident response.",
+    ]
+
+    async def fake_structured(*_: object) -> dict[str, object]:
+        if not model_available:
+            raise APIConnectionError(request=Request("POST", "https://example.com/v1/chat/completions"))
+        return {
+            "inventory": ["Helicone", "Kubernetes", "on-call"],
+            "groups": [{"label": "Agent Platforms", "items": ["LangChain"]}, {"label": "Deployment", "items": ["Docker"]}],
+        }
+
+    monkeypatch.setattr(tailor_module, "structured", fake_structured)
+    _, report = asyncio.run(tailor_module.tailor_skills(None, "model", document, "AI engineering with Kubernetes", [], experience))
+    items = [item for line in tailor_module.skill_lines_of(document) for item in line.items]
+    assert set(items) == {
+        "AI agents", "LangChain", "Amazon Bedrock", "LiteLLM", "n8n", "RAG", "pgvector", "OpenSearch", "Arize AI", "LangSmith",
+        "Shopify", "Square", "Shopventory", "REST APIs", "JSON", "Docker", "GitHub Actions", "Terraform", "incident response",
+    } | ({"Helicone"} if model_available else set())
+    assert len(items) == len(set(items))
+    assert all("on-call" not in paragraph.text.lower() for paragraph in document.paragraphs)
+    assert f"Included {len(items)} distinct technical skills" in report
+
+
+def test_experience_scan_preserves_complete_technology_names() -> None:
+    names = tailor_module.scan_experience_skills(["Deployed Spring Boot with AWS Lambda and GitHub Actions. Ready to go live."])
+    assert set(names) == {"Spring Boot", "AWS Lambda", "GitHub Actions"}
+
+
+def test_skills_section_stops_at_unstyled_experience_heading() -> None:
+    document = Document()
+    document.add_heading("Skills", level=1)
+    document.add_paragraph("Backend: Python, PostgreSQL, Docker")
+    document.add_paragraph("Professional Experience")
+    document.add_paragraph("Built APIs, improved monitoring, and automated production deployments.", style="List Bullet")
+
+    assert len(tailor_module.skill_lines_of(document)) == 1
+    assert len(bullets_of(document)) == 1
+
+
+@pytest.mark.parametrize("space", [" ", "\u2009", "\u00a0"])
+def test_tailors_skills_above_experience_with_letter_spaced_headings(monkeypatch: pytest.MonkeyPatch, space: str) -> None:
+    document = Document()
+    skills = space.join("SKILLS")
+    experience = space.join("EXPERIENCE")
+    document.add_paragraph(skills)
+    document.add_paragraph("Languages: Python, JavaScript")
+    document.add_paragraph("AI/ML: Amazon Bedrock, RAG")
+    document.add_paragraph(experience)
+    role = "Role: Shipped agent workflows using Amazon Bedrock."
+    bullet = "Built and operated REST APIs for production integrations."
+    document.add_paragraph(role)
+    document.add_paragraph(bullet, style="List Bullet")
+    document.add_paragraph(space.join("EDUCATION"))
+    document.add_paragraph("Completed a Kubernetes course.")
+
+    work = tailor_module.work_experience_of(document, bullets_of(document))
+    assert work == [role, bullet]
+
+    async def fake_structured(*_: object) -> dict[str, object]:
+        return {"groups": [
+            {"label": "Agent Platforms", "items": ["Amazon Bedrock"]},
+            {"label": "API Integrations", "items": ["REST APIs"]},
+        ]}
+
+    monkeypatch.setattr(tailor_module, "structured", fake_structured)
+    changed, _ = asyncio.run(tailor_module.tailor_skills(None, "model", document, "Agent integration role", [], work))
+
+    assert [p.text for p in document.paragraphs[:4]] == [skills, "Agent Platforms: Amazon Bedrock", "API Integrations: REST APIs", experience]
+    assert len(changed) == 2
+
+
+def test_skills_validation_requires_a_complete_technology_name() -> None:
+    proposed = [tailor_module.SkillGroup("Programming", ["Go", "customer-facing products"])]
+    revised, rejected = tailor_module.check_skills(proposed, [], ["Built customer-facing products with Django."])
+    assert not revised and rejected == ["Go", "customer-facing products"]
+    revised, rejected = tailor_module.check_skills(proposed, [], ["Built services in Go."])
+    assert revised == [tailor_module.SkillGroup("Programming", ["Go"])] and rejected == ["customer-facing products"]
+
+
+def test_find_resume(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="no .docx"):
+        find_resume(tmp_path)
+    (tmp_path / "~$lock.docx").write_bytes(b"")
+    (tmp_path / "cv.docx").write_bytes(b"")
+    assert find_resume(tmp_path).name == "cv.docx"
+    (tmp_path / "other.docx").write_bytes(b"")
+    with pytest.raises(ConfigError, match="keep only"):
+        find_resume(tmp_path)
+
+
+def test_no_pdf_is_an_error_not_a_docx_sent(resume: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tailor_module, "to_pdf", lambda docx: None)
+    with pytest.raises(RuntimeError, match="PDF"):
+        asyncio.run(tailor_module.tailor(None, "model", resume, "", "Engineer", "Acme", tmp_path / "out"))  # type: ignore[arg-type]
+
+
+def test_bullets_are_reordered_within_their_job_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    document = Document()
+    document.add_paragraph("Amazon")
+    for words in ("First Amazon bullet about frontend React work", "Second Amazon bullet about Kafka streaming backends"):
+        document.add_paragraph(words, style="List Bullet")
+    document.add_paragraph("Walmart")
+    document.add_paragraph("Only Walmart bullet about payments and checkout", style="List Bullet")
+    source = tmp_path / "cv.docx"
+    document.save(str(source))
+
+    async def fake_rewrite(*_: object) -> Rewrite:
+        return Rewrite(["Kafka"], [3, 2, 1], {})
+
+    monkeypatch.setattr(tailor_module, "rewrite", fake_rewrite)
+    monkeypatch.setattr(tailor_module, "to_pdf", fake_pdf)
+    result = asyncio.run(tailor_module.tailor(None, "model", source, "A Kafka job", "Engineer", "Acme", tmp_path / "out"))  # type: ignore[arg-type]
+    texts = [p.text for p in Document(str(result.docx)).paragraphs]
+    assert texts == [
+        "Amazon",
+        "Second Amazon bullet about Kafka streaming backends",
+        "First Amazon bullet about frontend React work",
+        "Walmart",
+        "Only Walmart bullet about payments and checkout",
+    ]
+    assert result.reordered == 2
+    assert all(Document(str(result.docx)).paragraphs[at].style.name == "List Bullet" for at in (1, 2, 4))
+
+
+def test_match_score() -> None:
+    assert match_score(["Kafka", "distributed systems", "Rust"], "Built distributed systems on kafka") == 2
+
+
+def test_inline_bold_words_keep_their_font(tmp_path: Path) -> None:
+    document = Document()
+    paragraph = document.add_paragraph(style="List Bullet")
+    for text, bold in (("Designed the telehealth backend with ", False), ("Java", True), (" and ", False), ("Spring Boot", True), (" on AWS", False)):
+        run = paragraph.add_run(text)
+        run.bold = bold or None
+        run.font.size = Pt(10.5)
+        run.font.name = "Garamond"
+    (bullet,) = bullets_of(document)
+    assert bullet.marked == "Designed the telehealth backend with **Java** and **Spring Boot** on AWS"
+    _set_text(bullet, "Built scalable **Spring Boot** microservices in **Java** on **AWS**")
+    assert paragraph.text == "Built scalable Spring Boot microservices in Java on AWS"
+    assert [(run.text, bool(run.bold)) for run in paragraph.runs] == [
+        ("Built scalable ", False), ("Spring Boot", True), (" microservices in ", False), ("Java", True), (" on ", False), ("AWS", True),
+    ]
+    assert all(run.font.name == "Garamond" and run.font.size == Pt(10.5) for run in paragraph.runs)
+
+
+def test_a_rewrite_that_drops_all_bold_is_refused() -> None:
+    assert "bold" in why_not("Built **Java** services for 2M patients", "Built Java services for 2M patients", "2M")
+
+
+def test_a_rewrite_may_use_the_whole_resume_and_the_posting_but_nothing_else() -> None:
+    resume = "Skills: Kafka, Docker, MySQL\nAmazon\nIntegrated **Restful** **APIs** with MySQL and built a streaming system"
+    posting = "We build scalable, event-driven services."
+    assert new_terms("Built event-driven order services on Kafka and MySQL that stay scalable", resume, posting) == []
+    assert new_terms("Built HTTP services on Kafka with Rust in real-time pipelines", resume, posting) == ["HTTP", "Rust", "pipeline", "real-time"]
+    assert new_terms("Leveraged Kafka for robust services", resume, posting) == ["leverag", "robust"]
+    assert "Rust" in why_not("Integrated Restful APIs with MySQL", "Integrated Restful APIs in Rust", resume, posting)
+
+
+def test_a_broken_rewrite_is_corrected_not_dropped(resume: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_rewrite(*_: object) -> Rewrite:
+        return Rewrite([], [], {2: "Moved the billing backend to AWS Lambda and Kafka, cutting costs by 30%"})
+
+    asked: list[str] = []
+
+    async def fake_repair(_client: object, _model: object, _description: object, problems: list) -> dict[int, str]:
+        asked.extend(problem for *_, problem in problems)
+        return {2: "Moved the billing backend onto AWS Lambda and DynamoDB, which cut costs by 30%"}
+
+    monkeypatch.setattr(tailor_module, "rewrite", fake_rewrite)
+    monkeypatch.setattr(tailor_module, "repair", fake_repair)
+    monkeypatch.setattr(tailor_module, "to_pdf", fake_pdf)
+    result = asyncio.run(tailor_module.tailor(None, "model", resume, "A job", "Engineer", "Acme", tmp_path / "out"))  # type: ignore[arg-type]
+    assert "Kafka" in asked[0]
+    assert [after for _, after in result.changed] == ["Moved the billing backend onto AWS Lambda and DynamoDB, which cut costs by 30%"]
+    assert result.kept == []
+
+
+# -- the product method: the role lines, the posting's names and versions ---------------------------------------------------
+
+
+def role_resume(path: Path) -> None:
+    document = Document()
+    document.add_paragraph("Amazon")
+    first = document.add_paragraph()
+    label = first.add_run("Role")
+    label.bold = True
+    first.add_run(": Led the Telehealth backend team and owned system design, collaborating ")
+    document.add_paragraph("closely with platform teams on reliability.")
+    document.add_paragraph("Built REST services in Java and Spring Boot for the telehealth platform", style="List Bullet")
+    document.save(str(path))
+
+
+def test_a_role_line_is_found_with_the_line_it_runs_on_into(tmp_path: Path) -> None:
+    path = tmp_path / "cv.docx"
+    role_resume(path)
+    document = Document(str(path))
+    roles = tailor_module.roles_of(document)
+    assert len(roles) == 1
+    assert roles[0].marked == "**Role**: Led the Telehealth backend team and owned system design, collaborating closely with platform teams on reliability."
+    text = tailor_module.marked_text(document, bullets_of(document), roles)
+    assert "[R1] **Role**: Led" in text and "\nclosely" not in text
+
+
+def test_a_rewritten_role_line_keeps_its_label_and_drops_the_carried_line(tmp_path: Path) -> None:
+    path = tmp_path / "cv.docx"
+    role_resume(path)
+    document = Document(str(path))
+    role = tailor_module.roles_of(document)[0]
+    words = tailor_module._role_text(role, "Role: Led the payments backend team and owned system design for the account platform.")
+    assert words.startswith("**Role**: Led the payments")
+    tailor_module._set_role(role, words)
+    texts = [p.text for p in document.paragraphs]
+    assert "Role: Led the payments backend team and owned system design for the account platform." in texts
+    assert not any(text.startswith("closely") for text in texts)
+    assert document.paragraphs[1].runs[0].bold and document.paragraphs[1].runs[0].text == "Role"
+
+
+def test_a_broken_role_line_is_corrected_with_the_bullets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AIHAWK_TAILOR", raising=False)
+    source = tmp_path / "cv.docx"
+    role_resume(source)
+
+    async def fake_rewrite(*_: object) -> Rewrite:
+        return Rewrite([], [], {}, roles={1: "Role: Led the payments backend team, owning SOX-aware system design for 300 banks."})
+
+    asked: list[int] = []
+
+    async def fake_repair(_client: object, _model: object, _description: object, problems: list) -> dict[int, str]:
+        asked.extend(number for number, *_ in problems)
+        return {2: "Role: Led the payments backend team and owned system design for the account platform."}
+
+    monkeypatch.setattr(tailor_module, "rewrite", fake_rewrite)
+    monkeypatch.setattr(tailor_module, "repair", fake_repair)
+    monkeypatch.setattr(tailor_module, "to_pdf", fake_pdf)
+    result = asyncio.run(tailor_module.tailor(None, "model", source, "A payments job", "Engineer", "Acme", tmp_path / "out"))  # type: ignore[arg-type]
+    assert asked == [2]  # one bullet, so the role line is number 2
+    assert [after for _, after in result.changed] == ["**Role**: Led the payments backend team and owned system design for the account platform."]
+    assert result.kept == []
+
+
+def test_only_the_most_recent_job_moves_into_the_companys_industry(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AIHAWK_TAILOR", raising=False)
+    prompt = tailor_module.system_prompt()
+    assert "Only the most recent job (the first one listed) changes industry" in prompt
+    assert "Do not move them into this company's industry" in prompt
+
+
+def test_the_product_method_is_the_default_and_takes_the_postings_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("AIHAWK_TAILOR", raising=False)
+    assert tailor_module.mode() == "product"
+    resume_text = "Built REST services in Java for the telehealth platform"
+    posting = "We use Kafka and Java 17 for our payments platform"
+    assert why_not(resume_text, "Built payment services on Kafka in Java 17 for the payments platform", resume_text, posting) == ""
+    assert "numbers" in why_not(resume_text, "Built payment services on Kafka for 300 banks", resume_text, posting)
+    monkeypatch.setenv("AIHAWK_TAILOR", "research")
+    assert "Kafka" in why_not(resume_text, "Built payment services on Kafka for the payments platform", resume_text, posting)

@@ -1,0 +1,24 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+*~
+.env
+.env.*
+!.env.example
+
+# A search's own files: your CV, your answers and what AIHawk records.
+.aihawk/
+aihawk.yaml
+cv.md
+answers.yaml
+
+# Your own files: the resume, the job lists and the tailored copies.
+resume/
+jobs/
+tailored/
+/jobright-profiles/
