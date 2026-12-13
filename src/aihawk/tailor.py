@@ -1,4 +1,4 @@
-"""The person's resume tailored to one job: work experience reworded for the job description and Skills grouped for the role.
+"""Tailor a Word resume's summary, work experience and skills to a job posting.
 
 The resume is the person's own Word file (.docx). Its paragraphs retain their Word styles and numbering. Rewritten bullets are
 checked before they are used, and the original is kept wherever a check fails:
@@ -206,15 +206,14 @@ Step 3, the target:
 - "headline": the number of the bullet of the most recent job that becomes the main build of that product, and in
   "headline_why" one sentence on why.
 
-Step 4, "roles" and "bullets". Plan each bullet before writing it: its "target" is one requirement or problem from Step 2 that
+Step 4, "bullets". Plan each bullet before writing it: its "target" is one requirement or problem from Step 2 that
 no other bullet of its job has (the headline takes the most important one).
 - Only the most recent job (the first one listed) changes industry. A real career does not stay in one industry: the earlier
   jobs keep their own industry and products, so the resume reads as a believable path that arrives at this kind of product.
 - The most recent job, fully rewritten: its own products (e.g. a telehealth service, a retail site) are replaced by that
   kind of product, in this company's industry, built at the same employer. Do not keep the original product's name or domain
   unless it already is that kind of product: for a bank, the most recent job's work becomes a payments, accounts or lending
-  platform, not telehealth. Its role line [R<number>] is rewritten the same way, about that kind of product with the
-  posting's focus.
+  platform, not telehealth.
 - The most recent job's bullets: the headline bullet is building the core of that product at that employer (e.g. "Built the
   payments and account-ledger services for ..."), with the posting's main stack. The other bullets are the other parts of
   the same product, each aimed at its target: data layer, integrations and APIs, security and compliance, scale and
@@ -222,10 +221,7 @@ no other bullet of its job has (the headline takes the most important one).
 - The earlier jobs, lightly tailored: each keeps its own product, industry and users (a retailer's work stays retail, a
   health company's stays health). Only reword the bullet toward this job: bring in the posting's stack and exact terms
   where they fit the work, lead with the part of the work that matters most to this job (e.g. payments, data, security,
-  scale), and say the result in the terms this company cares about. Do not move them into this company's industry. Their
-  role lines keep their product too, with at most the posting's focus or a stack term added.
-- Each role line keeps its label (e.g. "Role:") exactly and its level: "led" where it says led, a part of the work where it
-  does not. At most 40% longer.
+  scale), and say the result in the terms this company cares about. Do not move them into this company's industry.
 - The work is that employer's own product: never say the candidate worked for this company or for its clients.
 - The posting's tech stack and its exact words throughout: every must-have skill and every requirement of Step 2 appears in
   some bullet, spelled as the posting spells it, most of them in the most recent job; the earlier jobs carry the stack
@@ -233,13 +229,27 @@ no other bullet of its job has (the headline takes the most important one).
 - Each bullet: action verb + what was built + the technologies + the result. Keep the resume's real numbers where they fit;
   never write a number the resume does not have. With no number, the result is said in words (faster, fewer failures,
   less manual work, more customers served).
-- Keep every employer, title and date exactly. Never turn "contributed to" or "collaborated on" into "led" or "owned".
+- Keep every employer and date exactly. Never turn "contributed to" or "collaborated on" into "led" or "owned".
 - The most recent job is new for this company, not an edit: a bullet there that still reads like the original has failed.
   Two different companies must get clearly different resumes.
 
 Step 5, "order": every bullet number, most relevant to this job first; within the most recent job, the headline first.
 Bullets only move within their own job.
 
+"""
+
+
+SECTION_REWRITES = """
+Tailor the marked resume sections for this posting using only facts from the original resume:
+- [S<number>] goes in "summaries": rewrite the existing professional summary paragraph around the candidate's most
+  relevant qualifications. Keep it concise, in the same voice, and use only skills, achievements and years the resume supports.
+- [T<number>] goes in "titles": give only the existing role title reworded to highlight a relevant specialty demonstrated
+  in that role. Keep its seniority and function accurate. Never copy an unearned job title from the posting or include the
+  employer, location or dates. If there is no accurate improvement, return the original title.
+- [R<number>] goes in "roles": rewrite the short role description using the relevant responsibilities, systems and outcomes
+  of that specific job. Keep its industry, product and level of responsibility. Preserve its label, if present, and its
+  bold formatting. Aim for one or two sentences of about the original length.
+Return one entry for each marked item, using its numeric ID. Use empty arrays for markers absent from the resume.
 """
 
 
@@ -263,39 +273,43 @@ def deep() -> bool:
 
 def system_prompt() -> str:
     if mode() == "strict":
-        return SYSTEM_STRICT
+        return SYSTEM_STRICT + SECTION_REWRITES
     end = SYSTEM_STRICT.index("It must read as written by the engineer")
     longer = ("at most 10% longer than the original", "at most 20% longer than the original")
     if mode() == "research":
         rules = SYSTEM_STRICT[end:].replace(STRICT_RULE, "- No invented employer, title, date, project or number.")
-        return (RESEARCH_STEPS + rules).replace(*longer)
+        return (RESEARCH_STEPS + rules).replace(*longer) + SECTION_REWRITES
     if mode() == "product":
         rules = SYSTEM_STRICT[end:].replace(STRICT_RULE, "- No invented employer, title, date or number.")
         rules = rules.replace("Every number in a rewrite must appear in the resume", "Every number in a rewrite must appear in the resume or the posting")
-        return (PRODUCT_STEPS + rules).replace(*longer)
+        return (PRODUCT_STEPS + rules).replace(*longer) + SECTION_REWRITES
     start = SYSTEM_STRICT.index(STRICT_STEP_START)
     deep_text = SYSTEM_STRICT[:start] + DEEP_STEP + "\n\n" + SYSTEM_STRICT[end:]
-    return deep_text.replace(STRICT_RULE, DEEP_RULE).replace(*longer)
+    return deep_text.replace(STRICT_RULE, DEEP_RULE).replace(*longer) + SECTION_REWRITES
 
 
 _LIST = {"type": "array", "items": {"type": "string"}}
+_NUMBERED_TEXT = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {"id": {"type": "integer"}, "text": {"type": "string"}},
+        "required": ["id", "text"],
+        "additionalProperties": False,
+    },
+}
 SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "company": {"type": "string"},
         "requirements": _LIST,
         "order": {"type": "array", "items": {"type": "integer"}},
-        "bullets": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {"id": {"type": "integer"}, "text": {"type": "string"}},
-                "required": ["id", "text"],
-                "additionalProperties": False,
-            },
-        }
+        "bullets": _NUMBERED_TEXT,
+        "roles": _NUMBERED_TEXT,
+        "summaries": _NUMBERED_TEXT,
+        "titles": _NUMBERED_TEXT,
     },
-    "required": ["company", "requirements", "order", "bullets"],
+    "required": ["company", "requirements", "order", "bullets", "roles", "summaries", "titles"],
     "additionalProperties": False,
 }
 # The research method's answer: the job decoded and the experience matched, kept for changes.md, besides the bullets.
@@ -332,15 +346,14 @@ RESEARCH_SCHEMA: dict[str, Any] = {
     "required": [*SCHEMA["required"], "must_have", "nice_to_have", "problems", "domain_keywords", "skills", "headline", "headline_why"],
     "additionalProperties": False,
 }
-# The product method's answer: the research method's, with the product the resume is written as, and the role lines.
+# The product method also names the product the resume is written for.
 PRODUCT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         **RESEARCH_SCHEMA["properties"],
         "product": {"type": "string"},
-        "roles": SCHEMA["properties"]["bullets"],
     },
-    "required": [*RESEARCH_SCHEMA["required"], "product", "roles"],
+    "required": [*RESEARCH_SCHEMA["required"], "product"],
     "additionalProperties": False,
 }
 
@@ -352,7 +365,9 @@ class Rewrite:
     bullets: dict[int, str]  # the new words of each bullet, by number
     company: str = ""  # what the company does, as the model read it from the posting
     report: dict[str, Any] = field(default_factory=dict)  # the research method's decode and match, for changes.md
-    roles: dict[int, str] = field(default_factory=dict)  # the new words of each role line, by number (product method)
+    roles: dict[int, str] = field(default_factory=dict)
+    summaries: dict[int, str] = field(default_factory=dict)
+    titles: dict[int, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -410,7 +425,7 @@ class Tailored:
     docx: Path
     pdf: Path | None
     text: str  # the tailored resume as plain text, for the model that fills the form
-    changed: list[tuple[str, str]] = field(default_factory=list)  # (before, after) of each bullet that changed
+    changed: list[tuple[str, str]] = field(default_factory=list)  # role-description edits followed by bullet edits
     kept: list[tuple[str, str]] = field(default_factory=list)  # (bullet, why its rewrite was not used)
     requirements: list[str] = field(default_factory=list)  # what the job asks for most
     before_text: str = ""  # the original resume as plain text, to score the match against
@@ -419,6 +434,9 @@ class Tailored:
     report: dict[str, Any] = field(default_factory=dict)  # Steps 1 to 3 of the research method, for changes.md
     skills: list[tuple[str, str]] = field(default_factory=list)  # (before, after) of each Skills line that changed
     skills_review: str = ""
+    summaries: list[tuple[str, str]] = field(default_factory=list)
+    titles: list[tuple[str, str]] = field(default_factory=list)
+    roles: list[tuple[str, str]] = field(default_factory=list)
 
 
 def find_resume(folder: Path) -> Path:
@@ -466,11 +484,12 @@ def _plain(paragraph: Paragraph) -> bool:
 
 
 def bullets_of(document: Any) -> list[Bullet]:
-    """The resume's bullets that may be reworded: a line of the Skills section never is (its own step tailors it)."""
+    """The resume's bullets outside the Skills and Summary sections, which have their own rewrites."""
     found = []
-    skills = {line.bullet.paragraph._p for line in skill_lines_of(document)}
+    section_lines = {line.bullet.paragraph._p for line in skill_lines_of(document)}
+    section_lines.update(line.paragraph._p for line in summaries_of(document))
     for paragraph in _paragraphs(document):
-        if paragraph._p in skills:
+        if paragraph._p in section_lines:
             continue
         text = paragraph.text
         typed = TYPED_BULLET.match(text)
@@ -489,7 +508,8 @@ def bullets_of(document: Any) -> list[Bullet]:
 # Compare known section names after dropping the spaces used in headings such as "S K I L L S".
 SKILLS_HEADING = re.compile(r"(?:technical|core|key|professional)?skills(?:(?:&|and|/)[a-z]+)?")
 EXPERIENCE_HEADING = re.compile(r"(?:professional|work|relevant)?experience|(?:employment|work)history")
-SECTION_HEADING = re.compile(r"education|(?:personal|selected)?projects|certifications|(?:professional)?summary|publications|awards")
+SUMMARY_HEADING = re.compile(r"(?:professional|career|executive)?summary|professionalprofile")
+SECTION_HEADING = re.compile(r"education|(?:personal|selected)?projects|certifications|publications|awards")
 SKILL_LABEL_MAX = 40
 
 
@@ -542,6 +562,8 @@ def _section_heading(text: str) -> str:
         return "skills"
     if EXPERIENCE_HEADING.fullmatch(key):
         return "experience"
+    if SUMMARY_HEADING.fullmatch(key):
+        return "summary"
     return "other" if SECTION_HEADING.fullmatch(key) else ""
 
 
@@ -554,6 +576,25 @@ def _heading(paragraph: Paragraph) -> bool:
         or bool(_section_heading(text))
         or (0 < len(text) <= 40 and text.isupper() and "," not in text and ";" not in text)
     )
+
+
+def summaries_of(document: Any) -> list[Bullet]:
+    """The editable paragraphs of an existing Summary section."""
+    found = []
+    in_summary = False
+    for paragraph in _paragraphs(document):
+        text = paragraph.text.strip()
+        if _section_heading(text) == "summary":
+            in_summary = True
+        elif in_summary and text:
+            if _heading(paragraph):
+                break
+            if _plain(paragraph):
+                typed = TYPED_BULLET.match(paragraph.text)
+                prefix = typed.group() if typed else ""
+                if words := paragraph.text[len(prefix):].strip():
+                    found.append(Bullet(paragraph, prefix, words, _markup(paragraph, len(prefix))))
+    return found
 
 
 def skill_lines_of(document: Any) -> list[SkillLine]:
@@ -589,22 +630,30 @@ def skill_lines_of(document: Any) -> list[SkillLine]:
     return found
 
 
-def work_experience_of(document: Any, bullets: list[Bullet]) -> list[str]:
-    """Read the work experience after edits, including role descriptions between the bullets."""
-    found_heading = in_experience = False
-    experience: list[str] = []
+def _experience_paragraphs(document: Any) -> list[Paragraph] | None:
+    """The paragraphs belonging to a named Experience section, if the resume has one."""
+    in_experience = False
+    experience: list[Paragraph] | None = None
     for paragraph in _paragraphs(document):
-        text = paragraph.text.strip()
-        heading = _section_heading(text)
+        heading = _section_heading(paragraph.text)
         if heading == "experience":
-            found_heading = in_experience = True
+            in_experience = True
+            if experience is None:
+                experience = []
         elif in_experience:
             style = (paragraph.style.name or "").lower() if paragraph.style is not None else ""
-            if heading or style in ("heading 1", "title"):
+            if heading or (style in ("heading 1", "title") and _role_title(paragraph) is None):
                 in_experience = False
-            elif text:
-                experience.append(text)
-    return experience if found_heading else [bullet.paragraph.text.strip() for bullet in bullets]
+            elif experience is not None:
+                experience.append(paragraph)
+    return experience
+
+
+def work_experience_of(document: Any, bullets: list[Bullet]) -> list[str]:
+    """Read the work experience after edits, including role descriptions between the bullets."""
+    experience = _experience_paragraphs(document)
+    paragraphs = experience if experience is not None else [bullet.paragraph for bullet in bullets]
+    return [text for paragraph in paragraphs if (text := paragraph.text.strip())]
 
 
 SKILLS_SYSTEM = """Read every paragraph of the final work experience and first make an inventory of all named technologies,
@@ -958,12 +1007,58 @@ async def tailor_skills(
     return changed, "\n\n".join(notes)
 
 
-# A job's own line under its title, such as "Role: Led the backend team ...": rewritten in the product method, its label kept.
 ROLE_LABEL = re.compile(r"^(\*\*)?(Role|Summary|Scope|Overview)(\*\*)?\s*:(\*\*)?\s*", re.IGNORECASE)
-# A role line is one line under a title, with room to grow: it may be this much longer than the original.
 ROLE_LONGER = 1.4
+ROLE_SEPARATOR = re.compile(r"^[^\t\n|•·]+[•·][ \u00a0]*")
+TITLE_END = re.compile(r"[\t\r\n|]| {2,}")
+# Some Word templates put the city immediately after the title, with a single space and no tab.
+TITLE_WITH_LOCATION = re.compile(
+    r"^(.+?\b(?:Engineer|Developer|Scientist|Analyst|Architect|Manager|Lead|Director|Consultant|Specialist|Designer))"
+    r"(?=\s+[A-Z][\w.'-]*(?:\s+[A-Z][\w.'-]*)*,\s*[A-Z]{2}\s*$)"
+)
+TITLE_LEVEL = re.compile(r"\b(staff|principal|senior|sr|junior|jr|associate|intern|lead|manager|director|head|chief)\b|\b(?:II|III|IV)\b", re.IGNORECASE)
 # What changes.md says of a resume made without the posting: such a one is made again when the posting can be read.
 NO_DESCRIPTION = "The job description could not be read, so the original resume was used."
+
+
+@dataclass
+class RoleTitle:
+    paragraph: Paragraph
+    start: int
+    end: int
+    marked: str
+
+    def replace(self, title: str) -> None:
+        """Replace only the title characters, retaining the surrounding Word runs and tab stops."""
+        offset = 0
+        for run in self.paragraph.runs:
+            text = run.text
+            start, offset = offset, offset + len(text)
+            if start >= self.end:
+                break
+            if offset <= self.start:
+                continue
+            prefix = text[:max(0, self.start - start)]
+            suffix = text[max(0, self.end - start):]
+            replacement = title if start <= self.start else ""
+            run.text = prefix + replacement + suffix
+
+
+def _role_title(paragraph: Paragraph) -> RoleTitle | None:
+    """Find the title portion of an Employer • Title row, ahead of its location and dates."""
+    text = paragraph.text
+    separator = ROLE_SEPARATOR.match(text)
+    if not separator or TYPED_BULLET.match(text) or _numbered(paragraph) or not _plain(paragraph):
+        return None
+    start = separator.end()
+    rest = text[start:]
+    delimiter = TITLE_END.search(rest)
+    words = (rest[:delimiter.start()] if delimiter else rest).rstrip()
+    if delimiter and delimiter.group() == "|" and (location := TITLE_WITH_LOCATION.match(words)):
+        words = location.group(1)
+    if not words or len(words) > 80 or "," in words or "•" in words or "·" in words:
+        return None
+    return RoleTitle(paragraph, start, start + len(words), words)
 
 
 @dataclass
@@ -977,37 +1072,52 @@ class RoleLine:
 
 
 def roles_of(document: Any) -> list[RoleLine]:
-    """The jobs' role lines: a plain paragraph that starts with a label such as "Role:", not a bullet, with the paragraphs
-    right after it that carry on its sentence (they start in lower case)."""
-    paragraphs = _paragraphs(document)
+    """Find labelled descriptions and plain descriptions directly below a recognized role title."""
+    experience = _experience_paragraphs(document)
+    paragraphs = experience if experience is not None else _paragraphs(document)
     found: list[RoleLine] = []
+    below_title = False
     for at, paragraph in enumerate(paragraphs):
-        if not ROLE_LABEL.match(paragraph.text.strip()) or _numbered(paragraph) or TYPED_BULLET.match(paragraph.text) or not _plain(paragraph):
+        text = paragraph.text.strip()
+        if not text:
+            continue
+        if experience is not None and _role_title(paragraph):
+            below_title = True
+            continue
+        label = ROLE_LABEL.match(text)
+        is_description = ((label is not None and label.end() < len(text)) or (below_title and not _heading(paragraph)))
+        below_title = False
+        if not is_description or _numbered(paragraph) or TYPED_BULLET.match(paragraph.text) or not _plain(paragraph):
             continue
         rest = []
         for following in paragraphs[at + 1 :]:
             text = following.text.strip()
-            if not text or not text[0].islower() or _numbered(following) or TYPED_BULLET.match(following.text) or not _plain(following):
+            if (
+                not text or not text[0].islower() or ROLE_SEPARATOR.match(text) or _heading(following)
+                or _numbered(following) or TYPED_BULLET.match(following.text) or not _plain(following)
+                or following._p.getparent() is not paragraph._p.getparent()
+            ):
                 break
             rest.append(following)
         found.append(RoleLine(Bullet(paragraph, "", paragraph.text.strip(), _markup(paragraph, 0)), rest))
     return found
 
 
-def marked_text(document: Any, bullets: list[Bullet], roles: list[RoleLine] | None = None) -> str:
-    """The whole resume as text, each bullet that may be reworded marked with its number, and each role line that may be
-    with its own (as one line, also when it runs over several paragraphs)."""
-    numbers = {bullet.paragraph._p: (number, bullet) for number, bullet in enumerate(bullets, 1)}
-    role_numbers = {role.bullet.paragraph._p: (number, role) for number, role in enumerate(roles or [], 1)}
-    carried = {paragraph._p for role in roles or [] for paragraph in role.rest}
+def marked_text(
+    document: Any, bullets: list[Bullet], roles: list[RoleLine] | None = None,
+    summaries: list[Bullet] | None = None, titles: list[RoleTitle] | None = None,
+) -> str:
+    """Give each editable item an ID and include the original employer row as context for its title."""
+    marked = {line.paragraph._p: f"[B{number}] {line.marked}" for number, line in enumerate(bullets, 1)}
+    marked.update({line.bullet.paragraph._p: f"[R{number}] {line.marked}" for number, line in enumerate(roles or (), 1)})
+    marked.update({line.paragraph._p: f"[S{number}] {line.marked}" for number, line in enumerate(summaries or (), 1)})
+    marked.update({line.paragraph._p: f"{line.paragraph.text.strip()}\n[T{number}] {line.marked}" for number, line in enumerate(titles or (), 1)})
+    carried = {paragraph._p for role in roles or () for paragraph in role.rest}
     lines = []
     for paragraph in _paragraphs(document):
         text = paragraph.text.strip()
-        if not text or paragraph._p in carried:
-            continue
-        found = numbers.get(paragraph._p)
-        role = role_numbers.get(paragraph._p)
-        lines.append(f"[B{found[0]}] {found[1].marked}" if found else f"[R{role[0]}] {role[1].marked}" if role else text)
+        if text and paragraph._p not in carried:
+            lines.append(marked.get(paragraph._p, text))
     return "\n".join(lines)
 
 
@@ -1022,6 +1132,39 @@ def _set_role(role: RoleLine, words: str) -> None:
     _set_text(role.bullet, words)
     for paragraph in role.rest:
         paragraph._p.getparent().remove(paragraph._p)
+
+
+def _title_levels(text: str) -> set[str]:
+    aliases = {"sr": "senior", "jr": "junior"}
+    levels = {match.group().casefold() for match in TITLE_LEVEL.finditer(text)}
+    return {aliases.get(level, level) for level in levels}
+
+
+def _section_rewrite(item: RoleTitle | RoleLine | Bullet, text: str, resume: str) -> tuple[str, str]:
+    """Clean a title or summary rewrite and explain any rule it breaks."""
+    if not text.strip():
+        return "", ""
+    if isinstance(item, RoleLine):
+        after = _role_text(item, text)
+        return after, why_not(ROLE_LABEL.sub("", item.marked), ROLE_LABEL.sub("", after), resume, longer=ROLE_LONGER)
+    if isinstance(item, RoleTitle):
+        after = unmark(text).strip()
+        if re.search(r"[\t\r\n|•·]", after) or TYPED_BULLET.match(after):
+            return after, "the rewrite included more than the role title"
+        if _title_levels(after) != _title_levels(item.marked) or NUMBER.findall(after) != NUMBER.findall(item.marked):
+            return after, "the rewrite changed the role's seniority or level"
+    else:
+        after = _clean(text, item)
+    return after, why_not(item.marked, after, resume, longer=ROLE_LONGER)
+
+
+def _set_section_text(item: RoleTitle | RoleLine | Bullet, text: str) -> None:
+    if isinstance(item, RoleTitle):
+        item.replace(text)
+    elif isinstance(item, RoleLine):
+        _set_role(item, text)
+    else:
+        _set_text(item, text)
 
 
 def plain_text(document: Any) -> str:
@@ -1203,7 +1346,7 @@ ANSWER_TOKENS = 32000
 async def rewrite(
     client: AsyncOpenAI, model: str, resume: str, description: str, job_title: str, company: str, research: str = "",
 ) -> Rewrite:
-    """The model's reading of the job and its rewrite of each marked bullet. Tried twice: a reply cut off mid-way is not the end."""
+    """The model's reading of the job and its rewrites for the marked resume text."""
     stepped = researched()
     schema = PRODUCT_SCHEMA if mode() == "product" else RESEARCH_SCHEMA if stepped else SCHEMA
     user = f"THE JOB: {job_title} at {company}\n\n"
@@ -1217,16 +1360,19 @@ async def rewrite(
         except (ValueError, json.JSONDecodeError) as error:
             last = error
             continue
-        bullets = {int(item["id"]): str(item["text"]).strip() for item in answer.get("bullets", []) if isinstance(item, dict) and "id" in item}
-        roles = {int(item["id"]): str(item["text"]).strip() for item in answer.get("roles", []) if isinstance(item, dict) and "id" in item}
+        edits = {
+            key: {item["id"]: item["text"].strip() for item in answer.get(key, [])
+                  if isinstance(item, dict) and isinstance(item.get("id"), int) and isinstance(item.get("text"), str)}
+            for key in ("bullets", "roles", "summaries", "titles")
+        }
         order = [int(number) for number in answer.get("order", []) if isinstance(number, int)]
         headline = answer.get("headline")
         if stepped and isinstance(headline, int):
             # The headline project leads its job.
             order = [headline, *(number for number in order if number != headline)]
         requirements = [str(each).strip() for each in answer.get("requirements", []) if str(each).strip()]
-        report = {key: answer[key] for key in schema["properties"] if key not in SCHEMA["properties"] and key != "roles" and key in answer}
-        return Rewrite(requirements, order, bullets, str(answer.get("company") or "").strip(), report, roles)
+        report = {key: answer[key] for key in schema["properties"] if key not in SCHEMA["properties"] and key in answer}
+        return Rewrite(requirements=requirements, order=order, company=str(answer.get("company") or "").strip(), report=report, **edits)
     raise ValueError(f"the model gave no usable rewrite: {last}")
 
 
@@ -1270,7 +1416,8 @@ async def repair(client: AsyncOpenAI, model: str, description: str, problems: li
     ]
     user = (
         f"THE JOB POSTING:\n{description}\n\nSome of your rewrites broke a rule. Correct each one: keep what was good about it, fix "
-        "the problem, and follow every rule from before.\n\n" + "\n\n".join(lines)
+        "the problem, and follow every rule from before. Keep the original kind of text, including when it is a role title "
+        "or a summary rather than a bullet. Return all corrections in the bullets array using the IDs below.\n\n" + "\n\n".join(lines)
     )
     try:
         answer = await structured(client, model, system_prompt(), user, "fixed_bullets", FIX_SCHEMA, ANSWER_TOKENS)
@@ -1332,32 +1479,42 @@ async def tailor(
     report: dict[str, Any] = {}
     reordered = 0
     final = [bullet.marked for bullet in bullets]
+    summary_changed: list[tuple[str, str]] = []
+    titles_changed: list[tuple[str, str]] = []
+    roles_changed: list[tuple[str, str]] = []
     skills_changed: list[tuple[str, str]] = []
     skills_review = "Skills tailoring was skipped because the job description was unavailable."
-    if description.strip() and bullets:
+    described = bool(description.strip())
+    roles = roles_of(document) if described else []
+    summaries = summaries_of(document) if described else []
+    titles = [title for paragraph in (_experience_paragraphs(document) or ()) if (title := _role_title(paragraph))] if described else []
+    if described and (bullets or roles or summaries or titles):
         from aihawk.company import research_text
 
         found_text = research_text(research or {})
-        # In the product method the role lines are written too, and the names the research found may be used.
-        roles = roles_of(document) if mode() == "product" else []
         allowed = f"{description}\n{found_text}" if mode() == "product" else description
-        answer = await rewrite(client, model, marked_text(document, bullets, roles), description, job_title, company, found_text)
+        answer = await rewrite(client, model, marked_text(document, bullets, roles, summaries, titles), description, job_title, company, found_text)
         requirements = answer.requirements
         company_view = answer.company
         report = {**answer.report, "research": research or {}}
         problems: list[tuple[int, str, str, str]] = []
-        # A role line that broke a rule is corrected with the bullets, numbered after them.
-        role_problems: dict[int, RoleLine] = {}
-        for number, role in enumerate(roles, 1):
-            after = _role_text(role, answer.roles.get(number, "")) if answer.roles.get(number) else ""
-            if not after or after == role.marked:
-                continue
-            if why := why_not(role.marked, after, resume_text, allowed, ROLE_LONGER):
-                role_problems[len(bullets) + number] = role
-                problems.append((len(bullets) + number, role.marked, after, why))
-                continue
-            _set_role(role, after)
-            changed.append((role.marked, after))
+        # The repair request gives all items unique IDs, with the non-bullet text numbered after the bullets.
+        section_problems: dict[int, tuple[RoleLine | RoleTitle | Bullet, list[tuple[str, str]]]] = {}
+        offset = len(bullets)
+        for items, proposals, changes in ((roles, answer.roles, roles_changed), (summaries, answer.summaries, summary_changed),
+                                           (titles, answer.titles, titles_changed)):
+            for number, item in enumerate(items, 1):
+                before = item.marked
+                after, why = _section_rewrite(item, proposals.get(number, ""), resume_text)
+                if not after or after == before:
+                    continue
+                if why:
+                    section_problems[offset + number] = item, changes
+                    problems.append((offset + number, before, after, why))
+                else:
+                    _set_section_text(item, after)
+                    changes.append((before, after))
+            offset += len(items)
         for at, bullet in enumerate(bullets):
             after = _clean(answer.bullets.get(at + 1, ""), bullet)
             if not after or after == bullet.marked:
@@ -1369,14 +1526,14 @@ async def tailor(
         # A rewrite that broke a rule goes back once to be corrected; the original stays only when the correction fails too.
         fixed = await repair(client, model, description, problems) if problems else {}
         for number, original, _, first_why in problems:
-            if (role := role_problems.get(number)) is not None:
-                after = _role_text(role, fixed[number]) if fixed.get(number) else ""
-                why = why_not(original, after, resume_text, allowed, ROLE_LONGER) if after else first_why
+            if (section := section_problems.get(number)) is not None:
+                item, changes = section
+                after, why = _section_rewrite(item, fixed.get(number, ""), resume_text)
                 if after and after != original and not why:
-                    _set_role(role, after)
-                    changed.append((original, after))
+                    _set_section_text(item, after)
+                    changes.append((original, after))
                 else:
-                    kept.append((original, why))
+                    kept.append((original, why or first_why))
                 continue
             at = number - 1
             after = _clean(fixed.get(number, ""), bullets[at])
@@ -1408,7 +1565,7 @@ async def tailor(
                     reordered += 1
                 if final[at] != bullets[slot].marked:
                     _set_text(bullets[slot], final[at])
-    if description.strip():
+    if described:
         must_have = [str(each) for each in report.get("must_have") or requirements]
         experience = work_experience_of(document, bullets)
         skills_changed, skills_review = await tailor_skills(client, model, document, description, must_have, experience)
@@ -1418,8 +1575,9 @@ async def tailor(
     pdf = await asyncio.to_thread(to_pdf, docx)
     if pdf is None:
         raise RuntimeError("the tailored resume could not be saved as PDF")
-    return Tailored(pdf, docx, pdf, plain_text(Document(str(docx))), changed, kept, requirements, resume_text, reordered, company_view, report,
-                    skills=skills_changed, skills_review=skills_review)
+    return Tailored(pdf, docx, pdf, plain_text(Document(str(docx))), roles_changed + changed, kept, requirements, resume_text, reordered,
+                    company_view, report, skills=skills_changed, skills_review=skills_review, summaries=summary_changed,
+                    titles=titles_changed, roles=roles_changed)
 
 
 def write_changes(path: Path, job_title: str, company: str, url: str, described: bool, result: Tailored) -> None:
@@ -1469,9 +1627,12 @@ def write_changes(path: Path, job_title: str, company: str, url: str, described:
         lines += ["", "Unchecked ones are not named word for word anywhere in the resume.", ""]
     if result.reordered:
         lines += [f"{result.reordered} bullets moved so the most relevant come first in each job.", ""]
-    lines += [f"## Bullets changed: {len(result.changed)}", ""]
-    for before, after in result.changed:
-        lines += [f"- Before: {before}", f"  After:  {after}", ""]
+    for label, edits in (("Summary paragraphs", result.summaries), ("Role titles", result.titles), ("Role descriptions", result.roles),
+                         ("Bullets", result.changed[len(result.roles):])):
+        if edits or label == "Bullets":
+            lines += [f"## {label} changed: {len(edits)}", ""]
+            for before, after in edits:
+                lines += [f"- Before: {before}", f"  After:  {after}", ""]
     if result.skills_review or result.skills:
         lines += [f"## Skills lines changed: {len(result.skills)}", ""]
         if result.skills_review:

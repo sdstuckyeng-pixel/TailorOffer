@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from aihawk import apply as apply_module
 from aihawk import copilot as copilot_module
 from aihawk.copilot import RECEIVED, FastTyping
 
@@ -78,6 +80,39 @@ def test_short_text_is_typed(clipboard: list[str]) -> None:
     page = Page(pastes=True)
     asyncio.run(FastTyping(page).call_tool("browser_type", {"selector": "#first", "text": "Alex"}))
     assert page.calls == [("browser_type", {"selector": "#first", "text": "Alex"})]
+
+
+def test_copilot_reports_browser_download_progress(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    page = Page(pastes=False)
+
+    async def list_tools():
+        return SimpleNamespace(tools=[])
+
+    @asynccontextmanager
+    async def server(*_):
+        yield page, ""
+
+    async def open_browser(*_):
+        progress = apply_module.NOTE.get()
+        assert progress is not None
+        for text in ("Downloading: 30%", "Downloading: 30%", "Downloading: 60%", ""):
+            progress(text)
+
+    monkeypatch.setattr(page, "list_tools", list_tools, raising=False)
+    monkeypatch.setattr(copilot_module, "_server", server)
+    monkeypatch.setattr(copilot_module, "_open_browser", open_browser)
+    messages: list[str] = []
+    config = SimpleNamespace(data_dir=tmp_path, browser_profile=tmp_path / "profile")
+    pilot = copilot_module.Copilot(SimpleNamespace(config=config), tmp_path, messages.append, lambda *_: None)
+    pilot.closing = True
+
+    async def check():
+        await pilot._run()
+        assert apply_module.NOTE.get() is None
+
+    asyncio.run(check())
+    assert pilot.opened.is_set() and not pilot.failure
+    assert messages == ["Downloading: 30%", "Downloading: 60%"]
 
 
 class Uploads:

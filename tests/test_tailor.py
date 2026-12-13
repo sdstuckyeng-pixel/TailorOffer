@@ -537,6 +537,104 @@ def test_a_broken_role_line_is_corrected_with_the_bullets(tmp_path: Path, monkey
     assert result.kept == []
 
 
+@pytest.mark.parametrize("mode", ["product", "strict"])
+def test_tailor_updates_summary_and_each_role_and_preserves_header_layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    source = tmp_path / "resume.docx"
+    document = Document()
+    document.add_paragraph("S U M M A R Y")
+    summary = document.add_paragraph("Data engineer with experience in cloud platforms, billing systems, and analytics.")
+    summary.runs[0].font.size = Pt(11)
+    document.add_heading("Professional Experience", level=1)
+    header = document.add_paragraph()
+    header.add_run("Example Bank • Staff Data ").bold = True
+    header.add_run("Engineer").bold = True
+    header.add_run("\tAustin, TX | Apr 2022 - Jul 2026")
+    document.add_paragraph("Technical lead for data platform services that power transaction analytics.")
+    document.add_paragraph("Built the transaction analytics datasets for monitoring and reporting.", style="List Bullet")
+    document.add_paragraph("Example Retail • Senior Data Engineer Dallas, TX | Oct 2019 - Mar 2022")
+    role = document.add_paragraph()
+    role.add_run("Role:").bold = True
+    role.add_run(" Senior data engineer responsible for inventory pipeline reliability.")
+    document.add_paragraph("Example Payments • Backend Engineer\tRemote | Aug 2016 - Sep 2019")
+    document.add_paragraph("Backend engineer for billing systems, data modeling, and transaction processing.")
+    document.add_heading("Education", level=1)
+    document.add_paragraph("Example University • Computer Science")
+    document.save(source)
+
+    new_summary = "Data engineer focused on cloud data platforms and analytics for billing systems."
+    new_roles = [
+        "Technical lead for transaction analytics and data platform services.",
+        "Improved reliability of data pipelines for inventory analytics.",
+        "Focused on transaction processing and data modeling for billing systems.",
+    ]
+    new_titles = ["Staff Data Platform Engineer", "Senior Data Pipeline Engineer", "Backend Billing Engineer"]
+
+    async def fake_structured(_client, _model, system, user, name, schema, _tokens) -> dict[str, object]:
+        assert name == "tailored_bullets"
+        assert {"summaries", "roles", "titles"} <= set(schema["required"])
+        assert "Keep its seniority and function accurate" in system
+        assert "[S1] Data engineer" in user
+        assert "[T1] Staff Data Engineer\n[R1] Technical lead" in user
+        assert "[T2] Senior Data Engineer\n[R2] **Role:**" in user
+        assert "[T3] Backend Engineer\n[R3] Backend engineer" in user
+        assert "[B1] Built the transaction analytics datasets" in user
+        assert "[T4]" not in user
+        return {
+            "summaries": [{"id": 1, "text": new_summary}],
+            "roles": [{"id": i, "text": text} for i, text in enumerate(new_roles, 1)],
+            "titles": [{"id": i, "text": text} for i, text in enumerate(new_titles, 1)],
+        }
+
+    monkeypatch.setenv("AIHAWK_TAILOR", mode)
+    monkeypatch.setattr(tailor_module, "structured", fake_structured)
+    monkeypatch.setattr(tailor_module, "to_pdf", fake_pdf)
+    result = asyncio.run(tailor_module.tailor(None, "model", source, "Build a payments data platform", "Engineer", "Acme", tmp_path / "out"))
+    output = Document(result.docx)
+    assert output.paragraphs[1].text == new_summary and output.paragraphs[1].runs[0].font.size == Pt(11)
+    assert output.paragraphs[3].text == "Example Bank • Staff Data Platform Engineer\tAustin, TX | Apr 2022 - Jul 2026"
+    assert output.paragraphs[3].runs[0].bold and output.paragraphs[3].runs[-1].text == "\tAustin, TX | Apr 2022 - Jul 2026"
+    assert output.paragraphs[6].text == "Example Retail • Senior Data Pipeline Engineer Dallas, TX | Oct 2019 - Mar 2022"
+    assert output.paragraphs[7].text == f"Role: {new_roles[1]}" and output.paragraphs[7].runs[0].bold
+    assert output.paragraphs[8].text == "Example Payments • Backend Billing Engineer\tRemote | Aug 2016 - Sep 2019"
+    assert [tailor_module.unmark(after) for _, after in result.roles] == [new_roles[0], f"Role: {new_roles[1]}", new_roles[2]]
+    assert [after for _, after in result.titles] == new_titles
+    assert output.paragraphs[-1].text == "Example University • Computer Science"
+    assert Document(source).paragraphs[3].text.startswith("Example Bank • Staff Data Engineer\t")
+
+    changes = tmp_path / "changes.md"
+    tailor_module.write_changes(changes, "Engineer", "Acme", "https://example.com/job", True, result)
+    report = changes.read_text(encoding="utf-8-sig")
+    for line in ("Summary paragraphs changed: 1", "Role titles changed: 3", "Role descriptions changed: 3", "Bullets changed: 0"):
+        assert line in report
+
+
+def test_tailor_without_bullets_repairs_summary_and_keeps_promoted_title(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "resume.docx"
+    document = Document()
+    document.add_heading("Professional Summary", level=1)
+    document.add_paragraph("Data engineer working on billing platforms.")
+    document.add_heading("Experience", level=1)
+    document.add_paragraph("Example Bank • Data Engineer\tRemote | 2022 - 2026")
+    document.save(source)
+
+    async def fake_rewrite(_client, _model, marked, *_args) -> Rewrite:
+        assert "[S1] Data engineer" in marked and "[T1] Data Engineer" in marked
+        return Rewrite([], [], {}, summaries={1: "Data engineer with 10 years in billing."}, titles={1: "Staff Data Engineer"})
+
+    async def fake_repair(_client, _model, _description, problems) -> dict[int, str]:
+        assert [number for number, *_ in problems] == [1, 2]
+        return {1: "Data engineer focused on billing platforms.", 2: "Senior Data Engineer"}
+
+    monkeypatch.setattr(tailor_module, "rewrite", fake_rewrite)
+    monkeypatch.setattr(tailor_module, "repair", fake_repair)
+    monkeypatch.setattr(tailor_module, "to_pdf", fake_pdf)
+    result = asyncio.run(tailor_module.tailor(None, "model", source, "10 years of experience", "Engineer", "Acme", tmp_path / "out"))
+    assert result.summaries == [("Data engineer working on billing platforms.", "Data engineer focused on billing platforms.")]
+    assert result.titles == []
+    assert "Example Bank • Data Engineer\tRemote | 2022 - 2026" in result.text
+    assert result.kept == [("Data Engineer", "the rewrite changed the role's seniority or level")]
+
+
 def test_only_the_most_recent_job_moves_into_the_companys_industry(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("AIHAWK_TAILOR", raising=False)
     prompt = tailor_module.system_prompt()

@@ -384,7 +384,19 @@ class Copilot:
                     for tool in listed.tools
                     if tool.name not in apply_module.OURS
                 ]
-                await _open_browser(self.browser, self.profile or self.session.config.browser_profile)
+                last_progress = ""
+
+                def report_progress(text: str) -> None:
+                    nonlocal last_progress
+                    if text and text != last_progress:
+                        self.say(text)
+                    last_progress = text
+
+                note = apply_module.NOTE.set(report_progress)
+                try:
+                    await _open_browser(self.browser, self.profile or self.session.config.browser_profile)
+                finally:
+                    apply_module.NOTE.reset(note)
             except Exception as error:  # noqa: BLE001  Said by show, to the person.
                 self.failure = f"the browser did not open: {error}"
                 self.opened.set()

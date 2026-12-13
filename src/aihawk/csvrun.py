@@ -358,7 +358,8 @@ class Runner:
                 return Ready(skip="tailoring failed")
             write_changes(folder / "changes.md", job.title, job.company, job.url, bool(description), result)
             score = f"{match_score(result.requirements, result.text)}/{len(result.requirements)}" if result.requirements else ""
-            say(number, f"Tailored: {len(result.changed)} bullets reworded, PDF made ({since(started)}). Saved in tailored\\{folder.name}")
+            edits = len(result.changed) + len(result.summaries) + len(result.titles) + len(result.skills)
+            say(number, f"Tailored: {edits} resume edits, PDF made ({since(started)}). Saved in tailored\\{folder.name}")
             self.report.state(number, "Tailored" if description else "Tailored (no description)", score)
             return Ready(result.file, result.text)
 
