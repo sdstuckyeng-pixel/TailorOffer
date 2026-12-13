@@ -618,6 +618,7 @@ def test_e_in_the_j_list_gives_a_profile_its_own_email_and_its_list_is_sent_with
             table = app.screen.query_one(DataTable)
             assert [str(table.get_row_at(at)[0]) for at in range(table.row_count)] == [
                 "Full name", "Email", "Phone", "LinkedIn", "GitHub", "Website", "Location", "Current company",
+                "Gender", "Hispanic or Latino", "Race or ethnicity", "Veteran status", "Disability status",
             ]
             await pilot.press("down", "enter")  # Email
             for _ in range(5):
@@ -629,6 +630,16 @@ def test_e_in_the_j_list_gives_a_profile_its_own_email_and_its_list_is_sent_with
                 await pilot.pause()
             assert isinstance(app.screen, Settings)
             assert str(app.screen.query_one(DataTable).get_row_at(1)[1]) == "oliver@example.com"
+            app.screen.query_one(DataTable).move_cursor(row=9)  # Hispanic or Latino
+            await pilot.press("enter")
+            for _ in range(5):
+                await pilot.pause()
+            assert isinstance(app.screen, Settings)
+            app.screen.query_one(DataTable).move_cursor(row=2)  # No
+            await pilot.press("enter")
+            for _ in range(5):
+                await pilot.pause()
+            assert str(app.screen.query_one(DataTable).get_row_at(9)[1]) == "No"
             await pilot.press("escape")
             for _ in range(5):
                 await pilot.pause()
@@ -639,10 +650,10 @@ def test_e_in_the_j_list_gives_a_profile_its_own_email_and_its_list_is_sent_with
             await pilot.press("down", "enter")  # the profile's onepage list
             for _ in range(5):
                 await pilot.pause()
-            assert app.contact == {"email": "oliver@example.com"} and app.copilot.contact == app.contact
+            assert app.contact == {"email": "oliver@example.com", "hispanic_or_latino": "No"} and app.copilot.contact == app.contact
 
     asyncio.run(scenario())
-    assert profile_named(root, "Founding").contact == {"email": "oliver@example.com"}  # type: ignore[union-attr]
+    assert profile_named(root, "Founding").contact == {"email": "oliver@example.com", "hispanic_or_latino": "No"}  # type: ignore[union-attr]
     assert "Founding: Email set to oliver@example.com." in said(app)
 
 

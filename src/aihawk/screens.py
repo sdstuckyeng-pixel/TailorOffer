@@ -361,7 +361,7 @@ class PickProfiles(ModalScreen[list[str] | None]):
         Binding("escape,q", "close", "Back"),
         Binding("space", "tick", "Tick"),
         Binding("a", "tick_all", "Tick all"),
-        Binding("e", "edit", "Contact details"),
+        Binding("e", "edit", "Profile answers"),
     ]
     NEW = "new"
     EDIT = "edit:"  # the answer "edit:<key>": the person asked to change that profile's contact details
@@ -377,7 +377,7 @@ class PickProfiles(ModalScreen[list[str] | None]):
             yield Static(self.title_text, id="question", markup=False)
             yield Rows(id="settings", cursor_type="row", show_header=False)
             yield Static(
-                "Space ticks a profile · a ticks all · Enter scrapes the ticked ones together · e its name, email, phone · Esc goes back",
+                "Space ticks a profile · a ticks all · Enter scrapes the ticked ones together · e edits profile answers · Esc goes back",
                 classes="hint",
             )
 

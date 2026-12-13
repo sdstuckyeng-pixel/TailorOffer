@@ -78,6 +78,21 @@ def test_the_rules_fill_text_and_choices_and_leave_what_they_do_not_know() -> No
     assert by_rule(field("select", "Email", options=["a", "b"]), facts) is None  # an email is never a list's option
 
 
+def test_disclosures_use_profile_answers_and_never_guess_an_unmatched_choice() -> None:
+    from aihawk.jobright import with_contact
+
+    overridden = with_contact(ANSWERS, {"gender": "Female", "race_ethnicity": "Asian"})
+    assert overridden["current_company"] == ANSWERS["current_company"]
+    gender = field("select", "Gender", options=["Male", "Female", "Decline to self-identify"])
+    assert by_rule(gender, overridden).value == "Female"
+    assert by_rule(gender, {}).value == "Decline to self-identify"
+    assert by_rule(gender, {"gender": "Non-binary"}).action == "leave"
+    race = field("combobox", "Please identify your race", options=["Asian (Not Hispanic or Latino)", "White"])
+    assert by_rule(race, overridden).value == "Asian (Not Hispanic or Latino)"
+    veteran = field("select", "Veteran status", options=["I am a protected veteran"])
+    assert by_rule(veteran, overridden).action == "leave"
+
+
 def test_the_resume_goes_to_the_real_input_not_the_autofill_one() -> None:
     fields = [Field("a", "file", "Autofill from resume", name="autofill"), Field("b", "file", "Resume/CV", name="_systemfield_resume"),
               Field("c", "file", "Cover letter", name="cover_letter")]
@@ -367,7 +382,7 @@ def test_a_saved_answers_note_is_followed_never_typed() -> None:
 
 def test_the_page_scripts_look_inside_shadow_roots_too() -> None:
     # SmartRecruiters draws its whole form inside a shadow root: a plain document.querySelectorAll saw no field.
-    from aihawk import copilot
+    from aihawk import apply, copilot
 
-    for script in (quickfill.FIELDS, quickfill.OPTIONS, quickfill.OPENERS, quickfill.STILL_EMPTY, copilot.UPLOAD_TARGETS, copilot.ATTACHED, copilot.READ_FIELD):
+    for script in (quickfill.FIELDS, quickfill.OPTIONS, quickfill.OPENERS, quickfill.STILL_EMPTY, copilot.UPLOAD_TARGETS, copilot.ATTACHED, apply._PASTE_FIELD):
         assert "document.querySelector" not in script and "shadowRoot" in script

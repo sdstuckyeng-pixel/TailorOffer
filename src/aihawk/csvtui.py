@@ -44,7 +44,19 @@ from aihawk.csvrun import (
 )
 from aihawk.database import Job
 from aihawk.front import to_front
-from aihawk.jobright import CONTACT_FIELDS, Found, Profile, all_companies, clean_link, load_profiles, platform_of, profile_named, save_profile, scrape
+from aihawk.jobright import (
+    PROFILE_DISCLOSURES,
+    PROFILE_FIELDS,
+    Found,
+    Profile,
+    all_companies,
+    clean_link,
+    load_profiles,
+    platform_of,
+    profile_named,
+    save_profile,
+    scrape,
+)
 from aihawk.llm import refused
 from aihawk.quickfill import QUICK_PLATFORMS, quick_platform
 from aihawk.screens import Confirm, PickProfiles, Rows, Said, Settings, TextPrompt, clipped
@@ -354,7 +366,7 @@ class CsvApp(App[None]):
         self.copilot = Copilot(self.session, self.project / "tailored", self.say, self.mark_applied, self.next_in_line)
         self.copilot.contact = self.contact
         self.say(
-            "o opens the job in the browser: there Alt+D uploads the resume, Alt+F fills the field you clicked, Alt+A fills the page, "
+            "o opens the job in the browser. Use the toolbar to upload the resume, fill a field or fill the page (Alt+D, Alt+F, Alt+A). "
             "Alt+S marks it applied, Alt+N goes to the next selected job. You send it yourself. t tailors ahead · r tailors failed ones again · "
             "e settings (API key) · m turns on auto-apply (off)."
         )
@@ -536,21 +548,29 @@ class CsvApp(App[None]):
             await self.run_scrapes(chosen, root)
 
     async def edit_contact(self, root: Path, profile: Profile) -> None:
-        """A profile's own name, email, phone, links and location, each changed in turn: what its jobs are sent with in place
-        of the main answers. An empty one goes back to the main answer."""
-        main = {key: value for key, value in self.session.store.answers().items()}
+        """Edit the application answers that this profile can override."""
+        main = self.session.store.answers()
         while True:
             rows = [
                 (key, label, profile.contact.get(key) or f"(your main answer: {main.get(key) or 'none'})")
-                for key, label in CONTACT_FIELDS
+                for key, label in PROFILE_FIELDS
             ]
             key = await self.push_screen_wait(Settings(rows, f"{profile.name}: sent with these, in place of your main answers"))
             if key is None:
                 return
-            label = dict(CONTACT_FIELDS)[key]
-            value = await self.push_screen_wait(TextPrompt(
-                f"{profile.name}: {label}", value=profile.contact.get(key, ""), hint="Enter saves · empty uses your main answer · Esc goes back",
-            ))  # fmt: skip
+            label = dict(PROFILE_FIELDS)[key]
+            question = f"{profile.name}: {label}"
+            value = "custom"
+            if key in PROFILE_DISCLOSURES:
+                _, choices = PROFILE_DISCLOSURES[key]
+                options = [("", "Use main answer", main.get(key) or "No answer saved")]
+                options += [(choice, "", choice) for choice in (*choices, "Prefer not to answer")]
+                options.append(("custom", "Other answer…", "Enter the wording from an application"))
+                value = await self.push_screen_wait(Settings(options, question))
+            if value == "custom":
+                value = await self.push_screen_wait(TextPrompt(
+                    question, value=profile.contact.get(key, ""), hint="Enter saves · empty uses your main answer · Esc goes back",
+                ))  # fmt: skip
             if value is None:
                 continue
             if value.strip():
@@ -558,7 +578,10 @@ class CsvApp(App[None]):
             else:
                 profile.contact.pop(key, None)
             save_profile(root, profile)
-            self.say(f"{profile.name}: {label} {'set to ' + value.strip() if value.strip() else 'goes back to your main answer'}.")
+            if key in PROFILE_DISCLOSURES:
+                self.say(f"{question} {'saved' if value.strip() else 'uses your main answer'}.")
+            else:
+                self.say(f"{question} {'set to ' + value.strip() if value.strip() else 'goes back to your main answer'}.")
             if self.source is not None and self.source.profile == profile.name:
                 self.contact = dict(profile.contact)
                 if self.copilot is not None:

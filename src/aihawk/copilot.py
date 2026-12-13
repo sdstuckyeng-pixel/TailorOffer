@@ -1,7 +1,7 @@
-"""Applying by hand in the app's browser, with keys that do the work: the person drives the form, AIHawk fills on demand.
+"""Applying by hand in the app's browser, with a toolbar and keyboard shortcuts for filling on demand.
 
 The job is opened in the same browser the automatic applications use (its own profile, the person's sign-ins kept). A small
-script in the page catches the keys, and AIHawk reads what was pressed a few times a second:
+script in the page queues requested actions, which AIHawk reads a few times a second:
 
     Alt+D   the tailored resume, uploaded to the form's resume field
     Alt+F   the field the person clicked (or is typing in), filled: text, a list, a yes or no, a written answer
@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from aihawk import apply as apply_module
-from aihawk.apply import SYSTEM, _account_line, _open_browser, _server, fill_form, site_of, tool_text
+from aihawk.apply import SYSTEM, FastTyping, _account_line, _open_browser, _server, fill_form, site_of, tool_text
 from aihawk.database import Job
 from aihawk.jobright import with_contact
 from aihawk.llm import SPEND, for_job, structured
@@ -37,49 +37,96 @@ from aihawk.store import answers_text
 POLL_S = 0.4
 POSTING_CHARS = apply_module.POSTING_CHARS
 
-# Installed in each page once (a page that loads anew loses it, and gets it again at the next look); then every look takes the
-# keys pressed since the last. A key's target is the field that had focus, else the last element clicked, marked so a selector
-# reaches it. A small box at the bottom right says what AIHawk is doing.
+# Install the controls on each page, then read the requests made since the last poll.
 LISTEN = r"""(() => {
   if (!window.__aihawk) {
-    const state = window.__aihawk = {events: [], n: 0, clicked: null};
+    const state = window.__aihawk = {events: [], n: 0, field: null};
     const keys = {KeyD: 'resume', KeyF: 'field', KeyA: 'all', KeyS: 'applied', KeyN: 'next'};
-    document.addEventListener('mousedown', e => { state.clicked = e.target; }, true);
+    const host = document.createElement('div');
+    host.id = '__aihawk_controls';
+    const root = host.attachShadow({mode: 'open'});
+    const style = document.createElement('style');
+    style.textContent = `
+      :host { all: initial; position: fixed; right: 16px; bottom: 16px; z-index: 2147483647;
+        max-width: calc(100vw - 32px); font: 13px/1.4 system-ui, sans-serif; color: white; }
+      #tools { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px; background: #172331;
+        border: 1px solid #56667a; border-radius: 9px; box-shadow: 0 4px 16px #0005; }
+      button { min-height: 34px; padding: 5px 10px; font: inherit; color: inherit; background: #29405a;
+        border: 1px solid #637d9a; border-radius: 5px; cursor: pointer; }
+      button:hover { background: #365777; }
+      button:focus-visible { outline: 2px solid #b9e4ff; outline-offset: 2px; }
+      #status { max-width: 330px; padding: 8px 12px; margin-bottom: 6px; border-radius: 6px;
+        overflow-wrap: anywhere; pointer-events: none; }
+    `;
+    const status = document.createElement('div');
+    status.id = 'status';
+    status.setAttribute('role', 'status');
+    status.hidden = true;
+    const toolbar = document.createElement('div');
+    toolbar.id = 'tools';
+    toolbar.setAttribute('role', 'group');
+    toolbar.setAttribute('aria-label', 'AIHawk application controls');
+    root.append(style, status, toolbar);
+    document.documentElement.appendChild(host);
+
+    const fieldSelector = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]), select, textarea,'
+      + ' [contenteditable=true], [role=combobox], [role=listbox], [role=textbox], [role=radiogroup], [role=radio], [role=checkbox], [role=switch]';
+    const remember = e => {
+      const path = e.composedPath();
+      if (path.includes(host)) return;
+      for (const el of path) {
+        if (el instanceof Element) {
+          const field = el.closest(fieldSelector) || (el.tagName === 'LABEL' ? el.control : null);
+          if (field) { state.field = field; return; }
+        }
+      }
+      // Some custom widgets have no field role. Keep their clicked element for the existing field reader.
+      if (e.type === 'pointerdown' && e.target instanceof Element && !e.target.matches('body, html')) state.field = e.target;
+    };
+    document.addEventListener('pointerdown', remember, true);
+    document.addEventListener('focusin', remember, true);
+    const request = what => {
+      let focused = document.activeElement;
+      while (focused?.shadowRoot?.activeElement) focused = focused.shadowRoot.activeElement;
+      const field = focused?.closest(fieldSelector) || state.field;
+      let target = '';
+      if (what === 'field' && field?.isConnected) {
+        if (!field.getAttribute('data-aihawk')) field.setAttribute('data-aihawk', 'f' + (++state.n));
+        target = field.getAttribute('data-aihawk');
+      }
+      state.events.push({what, target});
+    };
+    for (const [action, label, shortcut] of [
+      ['resume', 'Upload resume', 'Alt+D'], ['field', 'Fill field', 'Alt+F'], ['all', 'Fill page', 'Alt+A'],
+    ]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.title = action === 'field' ? 'Select a field first · ' + shortcut : shortcut;
+      button.setAttribute('aria-keyshortcuts', shortcut);
+      button.addEventListener('mousedown', e => e.preventDefault());
+      button.addEventListener('click', e => { e.stopPropagation(); request(action); });
+      toolbar.appendChild(button);
+    }
     document.addEventListener('keydown', e => {
       const what = keys[e.code];
       if (!what || !e.altKey || e.ctrlKey || e.metaKey) return;
       e.preventDefault();
       e.stopPropagation();
       if (e.repeat) return;  // a key held down repeats: it counts once
-      let el = document.activeElement;
-      if (!el || el === document.body || el === document.documentElement) el = state.clicked;
-      let target = '';
-      if (el && el !== document.body) {
-        if (!el.getAttribute('data-aihawk')) el.setAttribute('data-aihawk', 'f' + (++state.n));
-        target = el.getAttribute('data-aihawk');
-      }
-      state.events.push({what, target});
+      request(what);
     }, true);
     state.say = (text, kind) => {
-      let box = document.getElementById('__aihawk_box');
-      if (!box) {
-        box = document.createElement('div');
-        box.id = '__aihawk_box';
-        box.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483647;max-width:360px;padding:10px 14px;'
-          + 'border-radius:8px;font:13px/1.4 system-ui,sans-serif;color:#fff;box-shadow:0 4px 16px rgba(0,0,0,.3);pointer-events:none';
-        document.documentElement.appendChild(box);
-      }
-      box.style.background = kind === 'bad' ? '#b42318' : kind === 'busy' ? '#1d4ed8' : '#067647';
-      box.textContent = 'AIHawk: ' + text;
-      box.style.display = 'block';
+      status.style.background = kind === 'bad' ? '#b42318' : kind === 'busy' ? '#1d4ed8' : '#067647';
+      status.textContent = text;
+      status.hidden = false;
       clearTimeout(state.hide);
-      if (kind !== 'busy') state.hide = setTimeout(() => { box.style.display = 'none'; }, 6000);
+      if (kind !== 'busy') state.hide = setTimeout(() => { status.hidden = true; }, 6000);
     };
-    state.say('Alt+D resume · Alt+F field · Alt+A whole page · Alt+S applied · Alt+N next job', 'ok');
+    state.mount = () => { if (!host.isConnected) document.documentElement.appendChild(host); };
   }
-  const events = window.__aihawk.events;
-  window.__aihawk.events = [];
-  return {url: location.href, events};
+  window.__aihawk.mount();
+  return {url: location.href, events: window.__aihawk.events.splice(0)};
 })()"""
 
 # What a field is, for the model to answer it: the control the key pointed at (or the one inside what was clicked), its label,
@@ -234,90 +281,6 @@ something only the candidate can give, leave it. When the page's fields are done
 selector of the page's next or send control (it will not be clicked); with nothing to fill, call finish_form at once."""
 
 
-# Text longer than this is pasted, not typed: the browser types at a person's pace, and an 800-character answer took three
-# minutes, with the person waiting. A pasted text is checked, and typed after all when it did not land.
-PASTE_FROM = 40
-READ_FIELD = r"""((selector, start) => {
-  const el = document.querySelector(selector);
-  if (!el) return false;
-  const now = String(('value' in el ? el.value : el.innerText) || '');
-  return now.includes(start);
-})"""
-READ_FIELD = deep(READ_FIELD)
-
-
-def _clipboard(text: str | None = None) -> str | None:
-    """Windows' clipboard: its text when `text` is None, else set to `text` (returning None). None when it cannot be used."""
-    import ctypes
-    import sys
-    from ctypes import wintypes
-
-    if sys.platform != "win32":
-        return None
-    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32  # type: ignore[attr-defined]
-    user32.GetClipboardData.restype = wintypes.HANDLE
-    user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
-    kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
-    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
-    kernel32.GlobalLock.restype = wintypes.LPVOID
-    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
-    unicode = 13  # CF_UNICODETEXT
-    if not user32.OpenClipboard(None):
-        return None
-    try:
-        if text is None:
-            handle = user32.GetClipboardData(unicode)
-            if not handle:
-                return None
-            pointer = kernel32.GlobalLock(handle)
-            try:
-                return ctypes.wstring_at(pointer)
-            finally:
-                kernel32.GlobalUnlock(handle)
-        data = ctypes.create_unicode_buffer(text)
-        handle = kernel32.GlobalAlloc(0x0002, ctypes.sizeof(data))  # GMEM_MOVEABLE
-        pointer = kernel32.GlobalLock(handle)
-        ctypes.memmove(pointer, data, ctypes.sizeof(data))
-        kernel32.GlobalUnlock(handle)
-        user32.EmptyClipboard()
-        user32.SetClipboardData(unicode, handle)
-        return None
-    finally:
-        user32.CloseClipboard()
-
-
-class FastTyping:
-    """The browser, with long text pasted instead of typed key by key: for the person, who waits for it. The person's own
-    clipboard is put back after. Everything else goes to the browser as it is."""
-
-    def __init__(self, browser: Any) -> None:
-        self.browser = browser
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self.browser, name)
-
-    async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
-        arguments = arguments or {}
-        text = str(arguments.get("text", ""))
-        if name != "browser_type" or len(text) < PASTE_FROM:
-            return await self.browser.call_tool(name, arguments)
-        selector = str(arguments.get("selector", ""))
-        kept = _clipboard()
-        try:
-            if _clipboard(text) is None and not (await self.browser.call_tool("browser_click", {"selector": selector})).isError:
-                await self.browser.call_tool("browser_press_key", {"key": "Control+a"})
-                await self.browser.call_tool("browser_press_key", {"key": "Control+v"})
-                check = await self.browser.call_tool("browser_evaluate", {"expression": f"{READ_FIELD}({json.dumps(selector)}, {json.dumps(text[:30])})"})
-                if tool_text(check).strip() == "true":
-                    from types import SimpleNamespace
-
-                    return SimpleNamespace(isError=False, content=[SimpleNamespace(text=f"pasted {len(text)} characters into {selector}")])
-        finally:
-            if kept is not None:
-                _clipboard(kept)
-        return await self.browser.call_tool(name, arguments)
-
-
 class Copilot:
     """The app's browser, kept open on the job the person applies to by hand, and the keys it answers."""
 
@@ -405,6 +368,8 @@ class Copilot:
             try:
                 while not self.closing:
                     await asyncio.sleep(POLL_S)
+                    if self.busy:
+                        continue
                     try:
                         seen = json.loads(tool_text(await self.browser.call_tool("browser_evaluate", {"expression": LISTEN})))
                     except Exception:  # noqa: BLE001, S112  A page between two loads: asked again next time.
@@ -563,11 +528,11 @@ class Copilot:
         assert self.current is not None
         number = self.current[0]
         if not target:
-            await self._toast("Click the field first, then press Alt+F.", "bad")
+            await self._toast("Select a form field, then click Fill field or press Alt+F.", "bad")
             return
         field = json.loads(tool_text(await self.browser.call_tool("browser_evaluate", {"expression": f"{DESCRIBE}({json.dumps(target)})"})))
         if not isinstance(field, dict):
-            await self._toast("That field could not be read: click inside it and press Alt+F again.", "bad")
+            await self._toast("Select the field again, then click Fill field or press Alt+F.", "bad")
             return
         name = (field.get("label") or field.get("question") or "the field")[:60]
         await self._toast(f"Filling {name}…", "busy")
@@ -676,7 +641,8 @@ class Copilot:
         number, job, _, _ = self.current
         plugin = plugin_for(job.url, self.session.plugins)
         guidance = plugin.instructions if plugin else ""
-        brief = f"The form: {self.last_url or job.url}\n{self._brief()}\n\n{task}"
+        brief = (f"The form: {self.last_url or job.url}\n{self._brief()}\n\n{task}\n"
+                 "The AIHawk toolbar is for the user. Work only with the site's form controls.")
         report = await fill_form(
             self.browser, self.tools if tools is None else tools, self.session.client, self.session.config.model, brief, guidance, self.rules, scope,
         )

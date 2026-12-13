@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -41,7 +41,7 @@ class Page:
         self.calls.append((name, arguments or {}))
         text = "ok"
         if name == "browser_evaluate":
-            text = json.dumps(self.pastes)
+            text = json.dumps(arguments["expression"].endswith(", null)") or self.pastes)
         return SimpleNamespace(isError=False, content=[SimpleNamespace(text=text)])
 
 
@@ -49,13 +49,17 @@ class Page:
 def clipboard(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     held = ["the person's own clipboard"]
 
-    def fake(text: str | None = None) -> str | None:
-        if text is None:
-            return held[-1]
+    @contextmanager
+    def fake(text: str):
+        before = held[-1]
         held.append(text)
-        return None
+        try:
+            yield True
+        finally:
+            held.append(before)
 
-    monkeypatch.setattr(copilot_module, "_clipboard", fake)
+    monkeypatch.setattr(apply_module, "temporary_clipboard", fake)
+    monkeypatch.setattr(apply_module, "sys", SimpleNamespace(platform="win32"))
     return held
 
 
@@ -66,7 +70,7 @@ def test_long_text_is_pasted_and_the_clipboard_put_back(clipboard: list[str]) ->
     page = Page(pastes=True)
     answer = asyncio.run(FastTyping(page).call_tool("browser_type", {"selector": "#why", "text": LONG}))
     assert "pasted" in answer.content[0].text
-    assert [name for name, _ in page.calls] == ["browser_click", "browser_press_key", "browser_press_key", "browser_evaluate"]
+    assert [name for name, _ in page.calls] == ["browser_click", "browser_evaluate", "browser_press_key", "browser_press_key", "browser_evaluate"]
     assert clipboard[-1] == "the person's own clipboard"
 
 
@@ -76,10 +80,12 @@ def test_a_paste_that_did_not_land_is_typed_after_all(clipboard: list[str]) -> N
     assert page.calls[-1] == ("browser_type", {"selector": "#why", "text": LONG})
 
 
-def test_short_text_is_typed(clipboard: list[str]) -> None:
+def test_short_text_is_pasted(clipboard: list[str]) -> None:
     page = Page(pastes=True)
     asyncio.run(FastTyping(page).call_tool("browser_type", {"selector": "#first", "text": "Alex"}))
-    assert page.calls == [("browser_type", {"selector": "#first", "text": "Alex"})]
+    assert ("browser_press_key", {"key": "Control+v"}) in page.calls
+    assert all(name != "browser_type" for name, _ in page.calls)
+    assert clipboard == ["the person's own clipboard", "Alex", "the person's own clipboard"]
 
 
 def test_copilot_reports_browser_download_progress(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:

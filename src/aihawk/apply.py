@@ -23,6 +23,7 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
@@ -31,6 +32,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from openai import AsyncOpenAI
 
+from aihawk.browser_text import temporary_clipboard
 from aihawk.config import DEFAULT_BASE_URL, DEFAULT_MODEL, DRY_RUN_ENV, KEY_ENV, dry_run
 from aihawk.database import Job
 from aihawk.llm import SPEND, chat, not_answering, structured
@@ -262,8 +264,9 @@ You fill in one job application form in a browser, for the candidate, from the C
   qualification they do not claim. A required field that asks for one ends the form: call finish_form with status blocked
   and name that field. This is the one case where a required field is left for the person.
 - Tick the boxes the form requires.
-- Decline optional demographic questions (gender, ethnicity, disability, veteran status) with the form's "prefer not
-  to say" option unless the answers text gives an answer.
+- For gender, Hispanic or Latino origin, race, disability and veteran status, use the explicit answer from the candidate's
+  saved answers when it matches an available choice. Never infer a disclosure from the CV, a name or the posting. When no
+  answer is saved, use a "prefer not to say" choice if offered. Leave other unmatched disclosures for the candidate.
 - Upload the CV file at the path given to you to the resume field. Read the page with browser_snapshot before acting
   on it. A file input the page hides refuses the file, and the tool says so: give it instead to the button or label
   that opens the chooser, which is often `[aria-labelledby="<the input's label id>"] button`.
@@ -322,6 +325,65 @@ class Browser(Protocol):
 
 def tool_text(result: Any) -> str:
     return "\n".join(getattr(part, "text", "") for part in result.content if getattr(part, "text", ""))
+
+
+_PASTE_LOCK = asyncio.Lock()
+_PASTE_FIELD = r"""((selector, expected) => {
+  const find = root => root.querySelector(selector) || Array.from(root.querySelectorAll('*'))
+    .filter(el => el.shadowRoot).map(el => find(el.shadowRoot)).find(Boolean);
+  let el;
+  try { el = find(document); } catch { return false; }
+  if (!el || el.disabled || el.readOnly || el.type === 'password') return false;
+  if (!el.isContentEditable && !el.matches('textarea, input:is([type=text],[type=email],[type=tel],[type=url],[type=search],'
+      + '[type=number],:not([type]))')) return false;
+  if (expected === null) return el.getRootNode().activeElement === el;
+  const actual = String('value' in el ? el.value : el.innerText).replace(/\r\n/g, '\n');
+  const wanted = expected.replace(/\r\n/g, '\n');
+  if (actual === wanted || (el.maxLength > 0 && actual === wanted.slice(0, el.maxLength))) return true;
+  return el.type === 'tel' && actual && actual.replace(/\D/g, '') === wanted.replace(/\D/g, '');
+})"""
+
+
+class FastTyping:
+    """Fill text in one paste when the desktop and the field support it."""
+
+    def __init__(self, browser: Browser) -> None:
+        self.browser = browser
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.browser, name)
+
+    async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
+        args = arguments or {}
+        if name == "browser_type" and sys.platform == "win32" and (text := args.get("text")) and (selector := args.get("selector")):
+            target = {"browser": args["browser"]} if "browser" in args else {}
+            async with _PASTE_LOCK:
+                if await self._paste(selector, text, target):
+                    return SimpleNamespace(isError=False, content=[SimpleNamespace(text=f"pasted {len(text)} characters into {selector}")])
+        return await self.browser.call_tool(name, args)
+
+    async def _paste(self, selector: str, text: str, target: dict[str, Any]) -> bool:
+        async def check(wanted: str | None) -> bool:
+            expression = f"{_PASTE_FIELD}({json.dumps(selector)}, {json.dumps(wanted)})"
+            result = await self.browser.call_tool("browser_evaluate", {**target, "expression": expression})
+            return not result.isError and tool_text(result).strip() == "true"
+
+        if (await self.browser.call_tool("browser_click", {**target, "selector": selector})).isError or not await check(None):
+            return False
+        for attempt in range(3):
+            if attempt:
+                await asyncio.sleep(0.05)
+            with temporary_clipboard(text) as ready:
+                if not ready:
+                    continue
+                for key in ("Control+a", "Control+v"):
+                    if (await self.browser.call_tool("browser_press_key", {**target, "key": key})).isError:
+                        return False
+                if await check(text):
+                    return True
+                await asyncio.sleep(0.05)
+                return await check(text)
+        return False
 
 
 @dataclass
@@ -1045,7 +1107,7 @@ async def apply_to_job(
             navigated = await session.call_tool("browser_navigate", {"url": job.apply_url})
             if navigated.isError:
                 return Outcome("blocked", f"the form did not load: {tool_text(navigated)}", reason=FORM_NOT_LOADED)
-            return await run_on_page(session, tools, client, model, job, cv_text, answers, cv_file, shot, guidance, page_rules, account)
+            return await run_on_page(FastTyping(session), tools, client, model, job, cv_text, answers, cv_file, shot, guidance, page_rules, account)
         finally:
             await session.call_tool("browser_close", {})
 

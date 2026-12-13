@@ -14,7 +14,8 @@ import pytest
 from mcp import ClientSession
 from mcp.client.stdio import stdio_client
 
-from aihawk.apply import _open_browser, _server, apply_to_job, server_parameters
+from aihawk.apply import _open_browser, _server, apply_to_job, server_parameters, tool_text
+from aihawk.copilot import LISTEN
 from aihawk.database import Job
 from fakes import ScriptedModel, tool_call
 
@@ -200,6 +201,37 @@ def test_the_browser_starts_with_the_model_key_kept_out_of_its_environment(tmp_p
             assert not (await session.call_tool("browser_navigate", {"url": "about:blank"})).isError
 
     asyncio.run(check())
+
+
+def test_browser_toolbar_queues_the_same_actions_as_the_keyboard(site: str, tmp_path: Path) -> None:
+    async def check() -> None:
+        async with _server(tmp_path, tmp_path / "browser") as (session, _):
+            async def call(name: str, **args) -> str:
+                result = await session.call_tool(name, args)
+                assert not result.isError, tool_text(result)
+                return tool_text(result)
+
+            async def poll() -> list[dict[str, str]]:
+                return json.loads(await call("browser_evaluate", expression=LISTEN))["events"]
+
+            await _open_browser(session, tmp_path / "browser-profile")
+            try:
+                await call("browser_navigate", url=site)
+                assert await poll() == []
+                await call("browser_click", selector="#name")
+                await call("browser_click", selector='[aria-keyshortcuts="Alt+F"]')
+                field = (await poll())[0]
+                assert field["what"] == "field" and field["target"]
+                assert await call("browser_evaluate", expression="document.querySelector('#name').getAttribute('data-aihawk')") == json.dumps(field["target"])
+                await call("browser_press_key", key="Alt+f")
+                assert await poll() == [field]
+                await call("browser_click", selector='[aria-keyshortcuts="Alt+D"]')
+                await call("browser_click", selector='[aria-keyshortcuts="Alt+A"]')
+                assert await poll() == [{"what": "resume", "target": ""}, {"what": "all", "target": ""}]
+            finally:
+                await call("browser_close")
+    asyncio.run(check())
+    assert not Site.posts
 
 
 class Jar(BaseHTTPRequestHandler):

@@ -146,8 +146,7 @@ class Profile:
     resume: str  # the .docx this profile's jobs are tailored from
     min_score: int = 10
     url: str = "https://jobright.ai/jobs/recommend"
-    # The profile's own contact details (CONTACT_FIELDS), used for its jobs in place of the person's main answers; a field
-    # not given takes the main answer.
+    # Profile-specific application answers. Keep the existing `contact` key in saved profiles.
     contact: dict[str, str] = field(default_factory=dict)
 
     def folder(self, root: Path) -> Path:
@@ -165,17 +164,28 @@ CONTACT_FIELDS: tuple[tuple[str, str], ...] = (
     ("website", "Website"), ("location", "Location"), ("current_company", "Current company"),
 )  # fmt: skip
 
+PROFILE_DISCLOSURES: dict[str, tuple[str, tuple[str, ...]]] = {
+    "gender": ("Gender", ("Male", "Female", "Non-binary")),
+    "hispanic_or_latino": ("Hispanic or Latino", ("Yes", "No")),
+    "race_ethnicity": ("Race or ethnicity", (
+        "American Indian or Alaska Native", "Asian", "Black or African American", "Hispanic or Latino",
+        "Native Hawaiian or Other Pacific Islander", "White", "Two or more races",
+    )),
+    "veteran_status": ("Veteran status", ("I am a protected veteran", "I am not a protected veteran")),
+    "disability_status": ("Disability status", ("Yes, I have a disability", "No, I do not have a disability")),
+}
+PROFILE_FIELDS = (*CONTACT_FIELDS, *((key, label) for key, (label, _) in PROFILE_DISCLOSURES.items()))
+
 # Main answers about the person's own work history: a profile sent with another resume never takes them from the main
 # answers (its resume says where it worked), only from its own details.
 HISTORY_ANSWERS = ("current_company",)
 
 
 def with_contact(answers: dict[str, str], contact: dict[str, str]) -> dict[str, str]:
-    """The person's answers with a profile's own contact details in their place. A profile with details of its own is
-    another resume: the main answers' work history (current company) is dropped, and the resume answers it."""
+    """Overlay the profile's answers. Contact overrides use the profile's work history; disclosure overrides alone keep the main history."""
     own = {key: value for key, value in contact.items() if value.strip()}
-    if not own:
-        return dict(answers)
+    if not own.keys() - PROFILE_DISCLOSURES.keys():
+        return {**answers, **own}
     kept = {key: value for key, value in answers.items() if key not in HISTORY_ANSWERS}
     return {**kept, **own}
 

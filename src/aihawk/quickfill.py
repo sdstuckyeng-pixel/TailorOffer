@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from aihawk.apply import SYSTEM, tool_text
-from aihawk.jobright import FILL_PLATFORMS, platform_of
+from aihawk.jobright import FILL_PLATFORMS, PROFILE_DISCLOSURES, platform_of
 from aihawk.store import OWN_ANSWERS
 
 # The platforms whose form is one page with no account: the ones filled this way. Others keep the model-driven filling.
@@ -472,6 +472,22 @@ def by_rule(item: Field, facts: dict[str, str]) -> Decision | None:
         return None
     name = fact_for(item)
     value = facts.get(name, "") if name else ""
+    if name in PROFILE_DISCLOSURES:
+        # The general fuzzy matcher can confuse disclosure options that say opposite things.
+        if item.chooses:
+            wanted = norm(value)
+            options = [str(option["label"]) for option in item.options if option.get("label")]
+            if not wanted or DECLINE.search(value):
+                matches = [label for label in options if DECLINE.search(label)]
+            else:
+                matches = [label for label in options if norm(label) == wanted]
+                if not matches and name in ("race_ethnicity", "veteran_status", "disability_status"):
+                    matches = [label for label in options if norm(label).startswith(wanted + " ")]
+            if len(matches) == 1:
+                return Decision("check", labels=matches) if item.kind == "checkbox" else Decision("choose", matches[0])
+        elif value and (provided := answer_for(item, value)):
+            return Decision("type", provided[:item.maxlength or None])
+        return Decision("leave", "this disclosure needs your selection")
     if not value:
         return None
     value = answer_for(item, value)
@@ -694,7 +710,13 @@ async def _choose_in_list(browser: Any, item: Field, wanted: str) -> bool:
         await browser.call_tool("browser_click", {"selector": item.selector})
         await asyncio.sleep(LIST_WAIT_S)
         options = await _json(browser, OPTIONS) or []
-        chosen = pick(options, wanted) if options else None
+        if fact_for(item) in PROFILE_DISCLOSURES:
+            chosen = next((option for option in options if norm(str(option.get("label", ""))) == norm(wanted)), None)
+            if chosen is None:
+                await browser.call_tool("browser_press_key", {"key": "Escape"})
+                return False
+        else:
+            chosen = pick(options, wanted) if options else None
         searches = list(dict.fromkeys([wanted.split(",")[0].strip(), wanted])) if "," in wanted else [wanted]
         for search in searches if chosen is None else []:
             before = [str(option.get("label", "")) for option in options]
