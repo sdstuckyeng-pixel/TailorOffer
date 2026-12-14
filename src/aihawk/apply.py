@@ -333,10 +333,11 @@ _PASTE_FIELD = r"""((selector, expected) => {
     .filter(el => el.shadowRoot).map(el => find(el.shadowRoot)).find(Boolean);
   let el;
   try { el = find(document); } catch { return false; }
-  if (!el || el.disabled || el.readOnly || el.type === 'password') return false;
+  if (!el || el.disabled || el.readOnly) return false;
+  if (el.type === 'password') return 'password';
   if (!el.isContentEditable && !el.matches('textarea, input:is([type=text],[type=email],[type=tel],[type=url],[type=search],'
       + '[type=number],:not([type]))')) return false;
-  if (expected === null) return el.getRootNode().activeElement === el;
+  if (expected === null) return el.getRootNode().activeElement === el ? 'focused' : 'editable';
   const actual = String('value' in el ? el.value : el.innerText).replace(/\r\n/g, '\n');
   const wanted = expected.replace(/\r\n/g, '\n');
   if (actual === wanted || (el.maxLength > 0 && actual === wanted.slice(0, el.maxLength))) return true;
@@ -345,7 +346,7 @@ _PASTE_FIELD = r"""((selector, expected) => {
 
 
 class FastTyping:
-    """Fill text in one paste when the desktop and the field support it."""
+    """Paste Windows form answers without falling back to simulated typing."""
 
     def __init__(self, browser: Browser) -> None:
         self.browser = browser
@@ -357,33 +358,42 @@ class FastTyping:
         args = arguments or {}
         if name == "browser_type" and sys.platform == "win32" and (text := args.get("text")) and (selector := args.get("selector")):
             target = {"browser": args["browser"]} if "browser" in args else {}
-            async with _PASTE_LOCK:
-                if await self._paste(selector, text, target):
-                    return SimpleNamespace(isError=False, content=[SimpleNamespace(text=f"pasted {len(text)} characters into {selector}")])
+            state = await self._field_state(selector, None, target)
+            if state != '"password"':
+                issue = await self._paste(selector, text, target, state)
+                message = issue or f"pasted {len(text)} characters into {selector}"
+                return SimpleNamespace(isError=bool(issue), paste_failed=bool(issue), content=[SimpleNamespace(text=message)])
         return await self.browser.call_tool(name, args)
 
-    async def _paste(self, selector: str, text: str, target: dict[str, Any]) -> bool:
-        async def check(wanted: str | None) -> bool:
-            expression = f"{_PASTE_FIELD}({json.dumps(selector)}, {json.dumps(wanted)})"
-            result = await self.browser.call_tool("browser_evaluate", {**target, "expression": expression})
-            return not result.isError and tool_text(result).strip() == "true"
+    async def _field_state(self, selector: str, expected: str | None, target: dict[str, Any]) -> str:
+        expression = f"{_PASTE_FIELD}({json.dumps(selector)}, {json.dumps(expected)})"
+        result = await self.browser.call_tool("browser_evaluate", {**target, "expression": expression})
+        return "" if result.isError else tool_text(result).strip()
 
-        if (await self.browser.call_tool("browser_click", {**target, "selector": selector})).isError or not await check(None):
-            return False
-        for attempt in range(3):
-            if attempt:
-                await asyncio.sleep(0.05)
-            with temporary_clipboard(text) as ready:
-                if not ready:
-                    continue
-                for key in ("Control+a", "Control+v"):
-                    if (await self.browser.call_tool("browser_press_key", {**target, "key": key})).isError:
-                        return False
-                if await check(text):
-                    return True
-                await asyncio.sleep(0.05)
-                return await check(text)
-        return False
+    async def _paste(self, selector: str, text: str, target: dict[str, Any], state: str) -> str:
+        if state not in ('"editable"', '"focused"'):
+            return "Could not find a pasteable text field. Select the field and try again."
+        if state == '"editable"' and (await self.browser.call_tool("browser_click", {**target, "selector": selector})).isError:
+            return "Could not focus the field for pasting. Select the field and try again."
+        async with _PASTE_LOCK:
+            if await self._field_state(selector, None, target) != '"focused"':
+                return "The field lost focus before pasting. Select the field and try again."
+            for attempt in range(3):
+                if attempt:
+                    await asyncio.sleep(0.05)
+                with temporary_clipboard(text) as ready:
+                    if not ready:
+                        continue
+                    for key in ("Control+a", "Control+v"):
+                        if (await self.browser.call_tool("browser_press_key", {**target, "key": key})).isError:
+                            return "Firefox could not send the paste shortcut. Select the field and try again."
+                    if await self._field_state(selector, text, target) == "true":
+                        return ""
+                    await asyncio.sleep(0.1)
+                    if await self._field_state(selector, text, target) == "true":
+                        return ""
+                    return "The field did not keep the pasted text. Check the field and enter it manually if needed."
+        return "The Windows clipboard was unavailable. Try again after the clipboard is free."
 
 
 @dataclass

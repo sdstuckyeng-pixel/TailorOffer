@@ -15,8 +15,9 @@ from mcp import ClientSession
 from mcp.client.stdio import stdio_client
 
 from aihawk.apply import _open_browser, _server, apply_to_job, server_parameters, tool_text
-from aihawk.copilot import LISTEN
+from aihawk.copilot import DESCRIBE, LISTEN, MOUNT_TOOLBAR
 from aihawk.database import Job
+from aihawk.quickfill import read_fields
 from fakes import ScriptedModel, tool_call
 
 pytestmark = pytest.mark.browser
@@ -29,6 +30,13 @@ FORM = b"""<!doctype html><title>Apply</title>
 <button id="add" type="button" onclick="document.getElementById('clicked').value='harmless-click-reached-the-page'">Add another</button>
 <button id="send">Submit application</button>
 </form>"""
+CSP_FORM = b"""<!doctype html><title>Application with unassisted writing</title>
+<label>Name <input id="name" name="name"></label>
+<h2>More about yourself</h2>
+<p>For these questions, respond in your own <strong>original, unassisted writing</strong>.</p>
+<label>Why this job? <textarea id="original" name="original"></textarea></label>
+<h2>Other information</h2>
+<label>Availability <textarea id="availability" name="availability"></textarea></label>"""
 
 # A form that sends itself when its select changes: the change is the send, and no button is pressed. It leaves for
 # another host (a second loopback address) by a form submit, which navigates the page.
@@ -108,11 +116,15 @@ class Site(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        if self.path == "/csp-application":
+            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'none'")
         self.end_headers()
         self.wfile.write(body)
 
     def do_GET(self) -> None:
-        if self.path == "/select":
+        if self.path == "/csp-application":
+            self._page(CSP_FORM)
+        elif self.path == "/select":
             self._page(SAME_SITE_SELECT)
         elif self.path == "/leave":
             self._page(SELECT_FORM % Site.leave_to.encode())
@@ -216,10 +228,17 @@ def test_browser_toolbar_queues_the_same_actions_as_the_keyboard(site: str, tmp_
 
             await _open_browser(session, tmp_path / "browser-profile")
             try:
-                await call("browser_navigate", url=site)
-                assert await poll() == []
+                await call("browser_navigate", url=site + "csp-application")
+                assert json.loads(await call("browser_evaluate", expression=MOUNT_TOOLBAR))["events"] == []
+                layout = """(() => {
+                  const host = document.querySelector('#__aihawk_controls');
+                  const box = host.getBoundingClientRect();
+                  return getComputedStyle(host).position === 'fixed' && box.bottom <= innerHeight && box.right <= innerWidth;
+                })()"""
+                assert await call("browser_evaluate", expression=layout) == "true"
                 await call("browser_click", selector="#name")
                 await call("browser_click", selector='[aria-keyshortcuts="Alt+F"]')
+                assert json.loads(await call("browser_evaluate", expression=MOUNT_TOOLBAR))["events"] == []
                 field = (await poll())[0]
                 assert field["what"] == "field" and field["target"]
                 assert await call("browser_evaluate", expression="document.querySelector('#name').getAttribute('data-aihawk')") == json.dumps(field["target"])
@@ -228,6 +247,13 @@ def test_browser_toolbar_queues_the_same_actions_as_the_keyboard(site: str, tmp_
                 await call("browser_click", selector='[aria-keyshortcuts="Alt+D"]')
                 await call("browser_click", selector='[aria-keyshortcuts="Alt+A"]')
                 assert await poll() == [{"what": "resume", "target": ""}, {"what": "all", "target": ""}]
+                fields = {field.name: field for field in await read_fields(session)}
+                assert fields["original"].kind == fields["availability"].kind == "textarea"
+                await call("browser_click", selector="#original")
+                await call("browser_press_key", key="Alt+f")
+                assert await poll() == [{"what": "field", "target": fields["original"].id}]
+                original = await call("browser_evaluate", expression=f"{DESCRIBE}({json.dumps(fields['original'].id)})")
+                assert json.loads(original)["tag"] == "textarea"
             finally:
                 await call("browser_close")
     asyncio.run(check())

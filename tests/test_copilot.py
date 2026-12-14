@@ -35,13 +35,17 @@ class Page:
 
     def __init__(self, pastes: bool) -> None:
         self.pastes = pastes
+        self.focused = False
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
     async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
         self.calls.append((name, arguments or {}))
         text = "ok"
-        if name == "browser_evaluate":
-            text = json.dumps(arguments["expression"].endswith(", null)") or self.pastes)
+        if name == "browser_click":
+            self.focused = True
+        elif name == "browser_evaluate":
+            state = "focused" if self.focused else "editable"
+            text = json.dumps(state if arguments["expression"].endswith(", null)") else self.pastes)
         return SimpleNamespace(isError=False, content=[SimpleNamespace(text=text)])
 
 
@@ -70,14 +74,17 @@ def test_long_text_is_pasted_and_the_clipboard_put_back(clipboard: list[str]) ->
     page = Page(pastes=True)
     answer = asyncio.run(FastTyping(page).call_tool("browser_type", {"selector": "#why", "text": LONG}))
     assert "pasted" in answer.content[0].text
-    assert [name for name, _ in page.calls] == ["browser_click", "browser_evaluate", "browser_press_key", "browser_press_key", "browser_evaluate"]
+    assert [name for name, _ in page.calls] == [
+        "browser_evaluate", "browser_click", "browser_evaluate", "browser_press_key", "browser_press_key", "browser_evaluate",
+    ]
     assert clipboard[-1] == "the person's own clipboard"
 
 
-def test_a_paste_that_did_not_land_is_typed_after_all(clipboard: list[str]) -> None:
+def test_a_paste_that_did_not_land_is_reported_without_typing(clipboard: list[str]) -> None:
     page = Page(pastes=False)
-    asyncio.run(FastTyping(page).call_tool("browser_type", {"selector": "#why", "text": LONG}))
-    assert page.calls[-1] == ("browser_type", {"selector": "#why", "text": LONG})
+    result = asyncio.run(FastTyping(page).call_tool("browser_type", {"selector": "#why", "text": LONG}))
+    assert result.isError and "did not keep the pasted text" in result.content[0].text
+    assert all(name != "browser_type" for name, _ in page.calls)
 
 
 def test_short_text_is_pasted(clipboard: list[str]) -> None:
@@ -147,6 +154,31 @@ def copilot_on(page: Any, tmp_path: Any) -> copilot_module.Copilot:
     made = copilot_module.Copilot(SimpleNamespace(), tmp_path, lambda line: None, lambda number, how: None)
     made.browser = page
     return made
+
+
+def test_batch_form_mounts_controls_before_filling(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from aihawk.quickfill import Filled
+
+    page = Page(pastes=True)
+    made = copilot_on(page, tmp_path)
+    url = "https://jobs.ashbyhq.com/example/123"
+    made.current = (1, copilot_module.Job("123", "Example", "Engineer", "", url, url, ""), None, "")
+    made.session = SimpleNamespace(
+        plugins=(), client=None, config=SimpleNamespace(model="model", data_dir=tmp_path),
+        store=SimpleNamespace(account=lambda host: None, get=lambda job_id: None, answers=dict),
+    )
+    monkeypatch.setattr(copilot_module, "plugin_for", lambda *_: SimpleNamespace(form_url=lambda _: url + "/application"))
+
+    async def fill_page(*_, **__):
+        assert made.busy
+        assert page.calls == [
+            ("browser_navigate", {"url": url + "/application"}),
+            ("browser_evaluate", {"expression": copilot_module.MOUNT_TOOLBAR}),
+        ]
+        return Filled()
+
+    monkeypatch.setattr(copilot_module, "fill_page", fill_page)
+    asyncio.run(made.quick_fill(go_to_form=True))
 
 
 def test_a_hidden_resume_input_is_reached_through_the_button_beside_it(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:

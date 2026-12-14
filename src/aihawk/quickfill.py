@@ -238,7 +238,10 @@ class Timed:
     async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
         began = time.monotonic()
         try:
-            return await self.browser.call_tool(name, arguments)
+            result = await self.browser.call_tool(name, arguments)
+            if getattr(result, "paste_failed", False):
+                self.say(tool_text(result))
+            return result
         finally:
             if (took := time.monotonic() - began) > SLOW_S:
                 about = (arguments or {}).get("selector") or (arguments or {}).get("url") or ""

@@ -37,16 +37,16 @@ from aihawk.store import answers_text
 POLL_S = 0.4
 POSTING_CHARS = apply_module.POSTING_CHARS
 
-# Install the controls on each page, then read the requests made since the last poll.
-LISTEN = r"""(() => {
+# Install the controls after navigation. Only the polling loop drains queued requests.
+_TOOLBAR = r"""((drain) => {
   if (!window.__aihawk) {
     const state = window.__aihawk = {events: [], n: 0, field: null};
     const keys = {KeyD: 'resume', KeyF: 'field', KeyA: 'all', KeyS: 'applied', KeyN: 'next'};
     const host = document.createElement('div');
     host.id = '__aihawk_controls';
     const root = host.attachShadow({mode: 'open'});
-    const style = document.createElement('style');
-    style.textContent = `
+    const style = new CSSStyleSheet();
+    style.replaceSync(`
       :host { all: initial; position: fixed; right: 16px; bottom: 16px; z-index: 2147483647;
         max-width: calc(100vw - 32px); font: 13px/1.4 system-ui, sans-serif; color: white; }
       #tools { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px; background: #172331;
@@ -57,7 +57,8 @@ LISTEN = r"""(() => {
       button:focus-visible { outline: 2px solid #b9e4ff; outline-offset: 2px; }
       #status { max-width: 330px; padding: 8px 12px; margin-bottom: 6px; border-radius: 6px;
         overflow-wrap: anywhere; pointer-events: none; }
-    `;
+    `);
+    root.adoptedStyleSheets = [style];
     const status = document.createElement('div');
     status.id = 'status';
     status.setAttribute('role', 'status');
@@ -66,7 +67,7 @@ LISTEN = r"""(() => {
     toolbar.id = 'tools';
     toolbar.setAttribute('role', 'group');
     toolbar.setAttribute('aria-label', 'AIHawk application controls');
-    root.append(style, status, toolbar);
+    root.append(status, toolbar);
     document.documentElement.appendChild(host);
 
     const fieldSelector = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]), select, textarea,'
@@ -126,8 +127,10 @@ LISTEN = r"""(() => {
     state.mount = () => { if (!host.isConnected) document.documentElement.appendChild(host); };
   }
   window.__aihawk.mount();
-  return {url: location.href, events: window.__aihawk.events.splice(0)};
-})()"""
+  return {url: location.href, events: drain ? window.__aihawk.events.splice(0) : []};
+})"""
+LISTEN = f"{_TOOLBAR}(true)"
+MOUNT_TOOLBAR = f"{_TOOLBAR}(false)"
 
 # What a field is, for the model to answer it: the control the key pointed at (or the one inside what was clicked), its label,
 # the question around it, and its options, each option marked so a selector reaches it.
@@ -326,7 +329,15 @@ class Copilot:
                 raise RuntimeError(self.failure)
         self.current = (number, job, pdf, resume_text)
         self.last_url = ""
-        await self.browser.call_tool("browser_navigate", {"url": job.url})
+        await self._navigate(job.url)
+
+    async def _navigate(self, url: str) -> None:
+        result = await self.browser.call_tool("browser_navigate", {"url": url})
+        if result.isError:
+            raise RuntimeError(tool_text(result))
+        mounted = await self.browser.call_tool("browser_evaluate", {"expression": MOUNT_TOOLBAR})
+        if mounted.isError:
+            self.say(f"Browser controls could not be installed: {tool_text(mounted)[:180]}")
 
     async def close(self) -> None:
         self.closing = True
@@ -597,9 +608,6 @@ class Copilot:
         number, job, pdf, resume_text = self.current
         session = self.session
         plugin = plugin_for(job.url, session.plugins)
-        if go_to_form and plugin is not None and (form := plugin.form_url(job.url)) != job.url:
-            await self.browser.call_tool("browser_navigate", {"url": form})
-
         async def ask(system: str, user: str, name: str, schema: dict[str, Any]) -> dict[str, Any]:
             return await structured(session.client, session.config.model, system, user, name, schema)
 
@@ -620,6 +628,8 @@ class Copilot:
         plain = self.browser
         self.browser = Timed(plain, lambda text: self.say(f"[{number}] {text}"))
         try:
+            if go_to_form and plugin is not None and (form := plugin.form_url(job.url)) != job.url:
+                await self._navigate(form)
             with suppress(Exception):
                 await SPEND.load_prices(session.client)
             with for_job(job.id):  # the model's answers for this form are added to the job's cost
