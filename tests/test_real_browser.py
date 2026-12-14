@@ -16,7 +16,7 @@ from mcp.client.stdio import stdio_client
 
 from aihawk.apply import _open_browser, _server, apply_to_job, server_parameters, tool_text
 from aihawk.config import DRY_RUN_ENV
-from aihawk.copilot import DESCRIBE, LISTEN, MOUNT_TOOLBAR
+from aihawk.copilot import DESCRIBE, LISTEN, MOUNT_TOOLBAR, RIPPLING_APPLY
 from aihawk.database import Job
 from aihawk.quickfill import read_fields
 from fakes import ScriptedModel, tool_call
@@ -62,6 +62,11 @@ COOKIE_FORM = b"""<!doctype html><title>Apply</title>
     notice.remove();
   });
 </script>"""
+RIPPLING_FORM = b"""<!doctype html><title>Apply</title>
+<form method="post" action="/sent">
+  <div style="height:200vh">Application</div>
+  <button type="submit" data-testid="Apply" __ATTRIBUTES__>Apply</button>
+</form>"""
 
 # A form that sends itself when its select changes: the change is the send, and no button is pressed. It leaves for
 # another host (a second loopback address) by a form submit, which navigates the page.
@@ -152,6 +157,12 @@ class Site(BaseHTTPRequestHandler):
         elif self.path in ("/cookie-accept", "/cookie-decline"):
             decline = b'<button type="button">Decline all</button>' if self.path == "/cookie-decline" else b""
             self._page(COOKIE_FORM.replace(b"__DECLINE__", decline))
+        elif self.path == "/rippling-ready":
+            self._page(RIPPLING_FORM.replace(b"__ATTRIBUTES__", b""))
+        elif self.path == "/rippling-disabled":
+            self._page(RIPPLING_FORM.replace(b"__ATTRIBUTES__", b'aria-disabled="true"'))
+        elif self.path == "/rippling-hidden":
+            self._page(RIPPLING_FORM.replace(b"__ATTRIBUTES__", b"hidden"))
         elif self.path == "/select":
             self._page(SAME_SITE_SELECT)
         elif self.path == "/leave":
@@ -303,6 +314,24 @@ def test_browser_toolbar_queues_the_same_actions_as_the_keyboard(site: str, tmp_
                 assert json.loads(original)["tag"] == "textarea"
             finally:
                 await call("browser_close")
+    asyncio.run(check())
+    assert not Site.posts
+
+
+def test_rippling_apply_is_revealed_without_sending_the_form(site: str, tmp_path: Path) -> None:
+    async def check() -> None:
+        async with _server(tmp_path, tmp_path / "browser") as (session, _):
+            await _open_browser(session, tmp_path / "browser-profile")
+            try:
+                for path, expected in (("ready", "ready"), ("disabled", "disabled"), ("hidden", "unavailable")):
+                    opened = await session.call_tool("browser_navigate", {"url": f"{site}rippling-{path}"})
+                    assert not opened.isError
+                    result = await session.call_tool("browser_evaluate", {"expression": RIPPLING_APPLY})
+                    assert not result.isError, tool_text(result)
+                    assert json.loads(tool_text(result)) == expected
+            finally:
+                await session.call_tool("browser_close", {})
+
     asyncio.run(check())
     assert not Site.posts
 

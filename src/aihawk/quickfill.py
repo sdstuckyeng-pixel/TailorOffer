@@ -292,6 +292,7 @@ class Filled:
     resume: bool = False
     missing: list[str] = field(default_factory=list)  # required fields still empty, by their words
     failed: list[str] = field(default_factory=list)  # fields an action did not work on
+    submit_issue: str = ""  # why the site's final button needs attention, when checked
 
     def words(self) -> str:
         parts = [f"{self.by_rule} by your answers"]

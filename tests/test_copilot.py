@@ -184,6 +184,40 @@ def test_batch_form_mounts_controls_before_filling(tmp_path, monkeypatch: pytest
     asyncio.run(made.quick_fill(go_to_form=True))
 
 
+@pytest.mark.parametrize(("state", "message"), [
+    ("disabled", "Rippling has disabled Apply"),
+    ("unavailable", "press l to open it in your usual browser"),
+])
+def test_rippling_batch_reports_why_the_application_cannot_be_sent(tmp_path, monkeypatch: pytest.MonkeyPatch, state: str, message: str) -> None:
+    from aihawk.quickfill import Filled
+
+    class RipplingPage(Page):
+        async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
+            if name == "browser_evaluate" and (arguments or {}).get("expression") == copilot_module.RIPPLING_APPLY:
+                return SimpleNamespace(isError=False, content=[SimpleNamespace(text=json.dumps(state))])
+            return await super().call_tool(name, arguments)
+
+    page = RipplingPage(pastes=True)
+    made = copilot_on(page, tmp_path)
+    url = "https://ats.rippling.com/example/jobs/123/apply"
+    made.current = (1, copilot_module.Job("123", "Example", "Engineer", "", url, url, ""), None, "")
+    made.session = SimpleNamespace(
+        plugins=(), client=None, config=SimpleNamespace(model="model", data_dir=tmp_path),
+        store=SimpleNamespace(account=lambda host: None, get=lambda job_id: None, answers=dict),
+    )
+    reported: list[str] = []
+    made.say = reported.append
+
+    async def fill_page(*_, **__):
+        return Filled(resume=True)
+
+    monkeypatch.setattr(copilot_module, "fill_page", fill_page)
+    filled = asyncio.run(made.quick_fill(go_to_form=True))
+    assert message in filled.submit_issue
+    assert reported[-1] == f"[1] {filled.submit_issue}"
+    assert all(name != "browser_click" for name, _ in page.calls)
+
+
 def test_a_hidden_resume_input_is_reached_through_the_button_beside_it(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(copilot_module.asyncio, "sleep", _no_wait)
     page = Uploads(accepting="u9")

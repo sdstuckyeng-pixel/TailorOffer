@@ -1319,7 +1319,8 @@ class CsvApp(App[None]):
                     continue
                 empty = f" · {len(filled.missing)} empty" if filled.missing else ""
                 resume = "" if filled.resume else " · no resume"
-                self.state(number, f"Check & Submit (window {slot + 1}){empty}{resume}")
+                review = "Check Apply" if filled.submit_issue else "Check & Submit"
+                self.state(number, f"{review} (window {slot + 1}){empty}{resume}")
                 # The window waits for the job's end: sent or skipped in the window, the window closed, or the job marked on
                 # the AIHawk screen (s sent, z closed): a job marked there kept its window waiting, and the batch never ended.
                 while not finished.is_set() and pilot.is_open and not self.statuses.get(number, "").startswith(("✓", "✗")):

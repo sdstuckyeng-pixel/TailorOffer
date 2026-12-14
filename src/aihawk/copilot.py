@@ -27,7 +27,7 @@ from typing import Any
 from aihawk import apply as apply_module
 from aihawk.apply import SYSTEM, FastTyping, _account_line, _open_browser, _server, deep, fill_form, site_of, tool_text
 from aihawk.database import Job
-from aihawk.jobright import with_contact
+from aihawk.jobright import platform_of, with_contact
 from aihawk.llm import SPEND, for_job, structured
 from aihawk.plugins import plugin_for
 from aihawk.quickfill import Filled, Timed, facts_from, fill_page, load_learned, quick_platform
@@ -131,6 +131,21 @@ _TOOLBAR = r"""((drain) => {
 })"""
 LISTEN = f"{_TOOLBAR}(true)"
 MOUNT_TOOLBAR = f"{_TOOLBAR}(false)"
+
+# This is Rippling's own submit control. Reveal it for review and leave its disabled state to the site.
+RIPPLING_APPLY = r"""(() => {
+  const button = document.querySelector('form button[data-testid="Apply"][type="submit"]');
+  if (!button) return 'unavailable';
+  const style = getComputedStyle(button);
+  if (!button.getClientRects().length || style.visibility !== 'visible' || style.opacity === '0') return 'unavailable';
+  const inView = () => {
+    const box = button.getBoundingClientRect();
+    return box.width > 0 && box.height > 0 && box.top >= 0 && box.left >= 0 && box.bottom <= innerHeight && box.right <= innerWidth;
+  };
+  if (!inView()) button.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+  if (!inView()) return 'unavailable';
+  return button.disabled || button.getAttribute('aria-disabled') === 'true' ? 'disabled' : 'ready';
+})()"""
 
 # What a field is, for the model to answer it: the control the key pointed at (or the one inside what was clicked), its label,
 # the question around it, and its options, each option marked so a selector reaches it.
@@ -634,15 +649,26 @@ class Copilot:
                 await SPEND.load_prices(session.client)
             with for_job(job.id):  # the model's answers for this form are added to the job's cost
                 done = await fill_page(
-                self.browser, facts=facts_from(self.answers(), resume_text), learned=load_learned(session.config.data_dir),
-                learned_folder=session.config.data_dir, company=job.company, brief=f"The form: {job.url}\n{self._brief()}",
-                structured=ask, attach=attach, status=status,
-            )
+                    self.browser, facts=facts_from(self.answers(), resume_text), learned=load_learned(session.config.data_dir),
+                    learned_folder=session.config.data_dir, company=job.company, brief=f"The form: {job.url}\n{self._brief()}",
+                    structured=ask, attach=attach, status=status,
+                )
+            if platform_of(self.last_url or job.url) == "rippling":
+                result = await self.browser.call_tool("browser_evaluate", {"expression": RIPPLING_APPLY})
+                state = tool_text(result).strip() if not result.isError else ""
+                if state == '"disabled"':
+                    done.submit_issue = "Rippling has disabled Apply. Review the required answers and resume upload."
+                elif state != '"ready"':
+                    done.submit_issue = "Apply is unavailable in this Rippling window. Select the job in the list and press l to open it in your usual browser."
         finally:
             self.browser = plain
             self.busy = False
-        self.say(f"[{number}] {done.words()}")
-        await self._toast(f"{done.words()}. Check it, then press the form's own Submit.", "bad" if done.missing or not done.resume else "ok")
+        summary = done.words()
+        self.say(f"[{number}] {summary}")
+        if done.submit_issue:
+            self.say(f"[{number}] {done.submit_issue}")
+        toast = done.submit_issue or f"{summary}. Check it, then press the form's own Submit."
+        await self._toast(toast, "bad" if done.missing or not done.resume or done.submit_issue else "ok")
         return done
 
     async def _agent(self, task: str, scope: str = "", tools: list[dict[str, Any]] | None = None) -> Any:
