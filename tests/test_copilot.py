@@ -63,6 +63,7 @@ def clipboard(monkeypatch: pytest.MonkeyPatch) -> list[str]:
             held.append(before)
 
     monkeypatch.setattr(apply_module, "temporary_clipboard", fake)
+    monkeypatch.setattr(apply_module, "clipboard_setup_issue", lambda: "")
     monkeypatch.setattr(apply_module, "sys", SimpleNamespace(platform="win32"))
     return held
 
@@ -87,7 +88,9 @@ def test_a_paste_that_did_not_land_is_reported_without_typing(clipboard: list[st
     assert all(name != "browser_type" for name, _ in page.calls)
 
 
-def test_short_text_is_pasted(clipboard: list[str]) -> None:
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_short_text_is_pasted(clipboard: list[str], platform: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(apply_module, "sys", SimpleNamespace(platform=platform))
     page = Page(pastes=True)
     asyncio.run(FastTyping(page).call_tool("browser_type", {"selector": "#first", "text": "Alex"}))
     assert ("browser_press_key", {"key": "Control+v"}) in page.calls

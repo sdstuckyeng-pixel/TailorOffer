@@ -1,21 +1,109 @@
-"""Paste application text through the Windows clipboard and restore its previous contents."""
+"""Borrow the desktop clipboard for one form paste."""
 
 from __future__ import annotations
 
 import ctypes
+import os
+import shutil
+import subprocess
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from ctypes import wintypes
+
+
+def clipboard_setup_issue() -> str:
+    if not sys.platform.startswith("linux"):
+        return ""
+    # The bundled Firefox uses X11, including through XWayland on Ubuntu's Wayland desktop.
+    if not os.environ.get("DISPLAY"):
+        return "Pasting needs an X11 display. Start AIHawk from a terminal in your desktop session."
+    if shutil.which("xclip") is None:
+        return "Pasting needs xclip. On Ubuntu, install it with sudo apt install xclip."
+    return ""
 
 
 @contextmanager
 def temporary_clipboard(text: str) -> Iterator[bool]:
     """Lend the clipboard to one paste. Leave unsupported formats and later user copies alone."""
-    if sys.platform != "win32":
+    if sys.platform == "win32":
+        with _windows_clipboard(text) as borrowed:
+            yield borrowed
+    elif sys.platform.startswith("linux"):
+        with _x11_clipboard(text) as borrowed:
+            yield borrowed
+    else:
+        yield False
+
+
+_X11_METADATA = {b"TARGETS", b"TIMESTAMP", b"MULTIPLE", b"SAVE_TARGETS"}
+_X11_TEXT = {b"UTF8_STRING", b"TEXT", b"STRING", b"COMPOUND_TEXT", b"text/plain", b"text/plain;charset=utf-8"}
+
+
+@contextmanager
+def _x11_clipboard(text: str) -> Iterator[bool]:
+    command = ["xclip", "-selection", "clipboard"]
+    paste = text.encode("utf-8")
+    target = "UTF8_STRING"
+
+    def read(kind: str) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run([*command, "-out", "-target", kind], capture_output=True, timeout=1, check=False)
+
+    def write(kind: str, data: bytes) -> None:
+        # The background owner serves paste requests until something else takes the selection. Give it no output pipes.
+        subprocess.run([*command, "-in", "-silent", "-target", kind], input=data, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=1, check=True)
+
+    def targets(result: subprocess.CompletedProcess[bytes]) -> set[bytes]:
+        return set(result.stdout.splitlines()) - _X11_METADATA
+
+    def snapshot() -> tuple[str, bytes] | None:
+        formats = read("TARGETS")
+        kinds = targets(formats)
+        if formats.returncode:
+            return (target, b"") if b"target TARGETS not available" in formats.stderr else None
+        if not kinds:
+            return target, b""
+        if len(kinds) > 1 and not kinds <= _X11_TEXT:
+            # xclip can restore one payload. Leave rich selections with several distinct formats in place.
+            return None
+        preferred = (b"UTF8_STRING", b"text/plain;charset=utf-8", b"text/plain", b"STRING")
+        kind = next(iter(kinds)) if len(kinds) == 1 else next((kind for kind in preferred if kind in kinds), b"")
+        if not kind:
+            return None
+        original_kind = kind.decode("ascii")
+        previous = read(original_kind)
+        return None if previous.returncode else (original_kind, previous.stdout)
+
+    before = None
+    try:
+        if before := snapshot():
+            write(target, paste)
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        before = None
+    if before is None:
         yield False
         return
 
+    try:
+        ready = False
+        with suppress(OSError, subprocess.SubprocessError):
+            # xclip forks before taking requests. Verify that Firefox will get the answer before pressing paste.
+            current = read(target)
+            ready = current.returncode == 0 and current.stdout == paste
+        yield ready
+    finally:
+        with suppress(OSError, subprocess.SubprocessError):
+            # If another app copied something during the paste, leave that selection in place.
+            formats = read("TARGETS")
+            if formats.returncode == 0 and targets(formats) == {target.encode("ascii")}:
+                current = read(target)
+                if current.returncode == 0 and current.stdout == paste:
+                    write(*before)
+
+
+@contextmanager
+def _windows_clipboard(text: str) -> Iterator[bool]:
     user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32  # type: ignore[attr-defined]
     ole32, gdi32 = ctypes.WinDLL("ole32"), ctypes.WinDLL("gdi32")
     user32.CreateWindowExW.argtypes = (

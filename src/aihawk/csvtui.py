@@ -33,6 +33,7 @@ from aihawk.csvrun import (
     MAILBOXES,
     MOST_PARALLEL,
     Runner,
+    browser_slots,
     open_discord,
     open_session,
     outcome_words,
@@ -799,10 +800,7 @@ class CsvApp(App[None]):
                          else f"Tailoring {len(chosen)} resumes, 8 at a time.")
                 await runner.tailor_all(chosen)
             else:
-                parallel = min(self.parallel, len(chosen))
-                if parallel > 1 and not self.session.engine_here():
-                    self.say("The browser is not downloaded yet: this first run applies to one job at a time.")
-                    parallel = 1
+                parallel = await browser_slots(self.session, min(self.parallel, len(chosen)), self.say)
                 self.say(f"{'Dry run: filling' if dry else 'Applying to'} {len(chosen)} jobs, {parallel} at a time.")
                 await runner.apply_all(chosen, parallel)
             done = ", ".join(f"{count} {status}" for status, count in runner.outcomes.items()) or "nothing"
@@ -1243,23 +1241,21 @@ class CsvApp(App[None]):
 
     @work(exclusive=True, group="batch")
     async def run_batch(self, numbers: list[int]) -> None:
-        windows = min(BATCH_WINDOWS, len(numbers))
-        if windows > (fit := windows_that_fit()):
-            # Opened all the same (the person's choice, 2026-12-04): only said, so a slow computer has its reason.
-            self.say(f"Free memory holds about {fit} window{'s' if fit > 1 else ''} now, and {windows} open: the computer may slow down. "
-                     "Closing other programs (Chrome, Edge) frees memory.")
-        if windows > 1 and not self.session.engine_here():
-            # Two browsers would both download the engine, and the second download clears the folder the first starts from.
-            self.say("The browser is not downloaded yet: this first batch uses one window.")
-            windows = 1
-        for place, number in enumerate(numbers, 1):
-            self.state(number, f"In the batch ({place})")
-        self.prepare_ahead(numbers)
-        self.say(
-            f"Filling {len(numbers)} forms, {windows} windows at a time. In each window: check the form and press its Submit; "
-            "the window then takes the next job. Alt+N skips a job, Alt+S marks it sent. x stops."
-        )
         try:
+            for place, number in enumerate(numbers, 1):
+                self.state(number, f"In the batch ({place})")
+            self.prepare_ahead(numbers)
+            windows = await browser_slots(self.session, min(BATCH_WINDOWS, len(numbers)), self.say)
+            if self.batch_stop:
+                return
+            if windows > (fit := windows_that_fit()):
+                # Opened all the same (the person's choice, 2026-12-04): only said, so a slow computer has its reason.
+                self.say(f"Free memory holds about {fit} window{'s' if fit > 1 else ''} now, and {windows} open: the computer may slow down. "
+                         "Closing other programs (Chrome, Edge) frees memory.")
+            self.say(
+                f"Filling {len(numbers)} forms, {windows} windows at a time. In each window: check the form and press its Submit; "
+                "the window then takes the next job. Alt+N skips a job, Alt+S marks it sent. x stops."
+            )
             await asyncio.gather(*(self.batch_window(slot) for slot in range(windows)))
         finally:
             self.batching = False

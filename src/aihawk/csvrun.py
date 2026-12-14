@@ -28,6 +28,7 @@ import shutil
 import sys
 import time
 from collections import Counter
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -169,6 +170,18 @@ def slot_profile(source: Path, slot: int, fresh: bool = True) -> Path:
     else:
         copy.mkdir(parents=True)
     return copy
+
+
+async def browser_slots(session: Any, count: int, say: Callable[[str], None]) -> int:
+    """Finish the first browser download before starting multiple browser processes."""
+    if count < 2 or session.engine_here():
+        return count
+    session.bring_engine()
+    await session.engine_coming(lambda line: say(line) if line else None)
+    if session.engine_here():
+        return count
+    say("The browser download could not finish in the background. Only one window will start to retry it.")
+    return 1
 
 
 def outcome_words(status: str, reason: str, summary: str, dry: bool) -> str:
@@ -401,6 +414,12 @@ class Runner:
     # -- applying --------------------------------------------------------------------------------------------------------------
 
     async def apply_all(self, chosen: list[tuple[int, Job]], parallel: int) -> None:
+        sites = {site_of(job.url) for _, job in chosen}
+        if len(sites) < parallel:
+            parallel = len(sites)
+            if sites:
+                window = "window" if parallel == 1 else "windows"
+                self.report.line(None, f"Automatic mode opens one application per site host. This queue can use up to {parallel} {window}.")
         for number, _ in chosen:
             self.report.state(number, "Waiting")
         # Every job starts getting ready at once, TAILORING at a time, in the CSV's order: the browsers never wait for the AI.
@@ -596,10 +615,6 @@ async def run(project: Path, tailor_only: bool, retry: bool, limit: int | None, 
             report.line(None, "Codes and links that sites email you are asked for on Discord.")
         elif not tailor_only and session.mail()[1] not in MAILBOXES:
             report.line(None, "Note: no mailbox is connected, so sites that email a code cannot be finished. Connect it in run-app.ps1: e, then Your mail.")
-        if not tailor_only and parallel > 1 and not session.engine_here():
-            # Two browsers would both download the engine, and the second download clears the folder the first starts from.
-            report.line(None, "The browser is not downloaded yet: this first run applies to one job at a time.")
-            parallel = 1
         report.line(None, f"Resume: {resume.name}. Tailored resumes are saved and sent as PDF, made with {maker}.")
         if os.environ.get(DRY_RUN_ENV):
             report.line(None, "Dry run: forms are filled but nothing is sent.")
@@ -612,7 +627,7 @@ async def run(project: Path, tailor_only: bool, retry: bool, limit: int | None, 
             report.line(None, f"Tailoring {len(chosen)} resumes, {TAILORING} at a time.\n")
             await runner.tailor_all(chosen)
         else:
-            parallel = max(1, min(parallel, len(chosen) or 1))
+            parallel = await browser_slots(session, min(parallel, len(chosen)), lambda line: report.line(None, line))
             report.line(None, f"Applying to {len(chosen)} jobs, {parallel} at a time.\n")
             await runner.apply_all(chosen, parallel)
         done = ", ".join(f"{count} {status}" for status, count in runner.outcomes.items()) or "nothing to do"

@@ -32,7 +32,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from openai import AsyncOpenAI
 
-from aihawk.browser_text import temporary_clipboard
+from aihawk.browser_text import clipboard_setup_issue, temporary_clipboard
 from aihawk.config import DEFAULT_BASE_URL, DEFAULT_MODEL, DRY_RUN_ENV, KEY_ENV, dry_run
 from aihawk.database import Job
 from aihawk.llm import SPEND, chat, not_answering, structured
@@ -423,7 +423,7 @@ _PASTE_FIELD = r"""((selector, expected) => {
 
 
 class FastTyping:
-    """Paste Windows form answers without falling back to simulated typing."""
+    """Paste form answers on Windows and Linux without falling back to simulated typing."""
 
     def __init__(self, browser: Browser) -> None:
         self.browser = browser
@@ -433,7 +433,8 @@ class FastTyping:
 
     async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
         args = arguments or {}
-        if name == "browser_type" and sys.platform == "win32" and (text := args.get("text")) and (selector := args.get("selector")):
+        if (name == "browser_type" and (sys.platform == "win32" or sys.platform.startswith("linux"))
+                and (text := args.get("text")) and (selector := args.get("selector"))):
             target = {"browser": args["browser"]} if "browser" in args else {}
             state = await self._field_state(selector, None, target)
             if state != '"password"':
@@ -450,9 +451,11 @@ class FastTyping:
     async def _paste(self, selector: str, text: str, target: dict[str, Any], state: str) -> str:
         if state not in ('"editable"', '"focused"'):
             return "Could not find a pasteable text field. Select the field and try again."
-        if state == '"editable"' and (await self.browser.call_tool("browser_click", {**target, "selector": selector})).isError:
-            return "Could not focus the field for pasting. Select the field and try again."
+        if issue := clipboard_setup_issue():
+            return issue
         async with _PASTE_LOCK:
+            if state == '"editable"' and (await self.browser.call_tool("browser_click", {**target, "selector": selector})).isError:
+                return "Could not focus the field for pasting. Select the field and try again."
             if await self._field_state(selector, None, target) != '"focused"':
                 return "The field lost focus before pasting. Select the field and try again."
             for attempt in range(3):
@@ -470,6 +473,8 @@ class FastTyping:
                     if await self._field_state(selector, text, target) == "true":
                         return ""
                     return "The field did not keep the pasted text. Check the field and enter it manually if needed."
+        if sys.platform.startswith("linux"):
+            return "Could not borrow the X11 clipboard. Free it or copy plain text, then try again."
         return "The Windows clipboard was unavailable. Try again after the clipboard is free."
 
 

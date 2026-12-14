@@ -29,6 +29,7 @@ pytest -m browser           # the real browser on a local form
 ```
 
 The browser tests run the real `invisible-playwright-mcp` and its Firefox against a form served from `127.0.0.1`, not a live site. On Linux without a display, run them under `xvfb-run -a`, as CI does.
+On Ubuntu, install `xclip` so Firefox can paste answers during the browser tests.
 
 ## Lint
 

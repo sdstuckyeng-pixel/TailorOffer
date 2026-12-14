@@ -9,7 +9,7 @@ from typing import Any
 
 from aihawk import apply as apply_module
 from aihawk.apply import Outcome
-from aihawk.csvrun import Ready, Runner
+from aihawk.csvrun import Ready, Runner, browser_slots
 from aihawk.database import Job
 
 
@@ -69,6 +69,37 @@ def runner(tmp_path: Path, jobs: list[Job], session: Session) -> tuple[Runner, R
 
     made.prepare = prepared  # type: ignore[method-assign]
     return made, report
+
+
+def test_first_download_preserves_the_requested_parallel_slots() -> None:
+    present = False
+    started = False
+    told: list[str] = []
+
+    def bring() -> None:
+        nonlocal started
+        started = True
+
+    async def coming(note: Any) -> None:
+        nonlocal present
+        assert started
+        note("Getting the browser")
+        note("")
+        present = True
+
+    session = SimpleNamespace(engine_here=lambda: present, bring_engine=bring, engine_coming=coming)
+    assert asyncio.run(browser_slots(session, 10, told.append)) == 10
+    assert told == ["Getting the browser"]
+
+
+def test_automatic_mode_reports_when_one_site_limits_concurrency(tmp_path: Path) -> None:
+    url = "https://same.example"
+    jobs = [Job(name, name, "Engineer", "", f"{url}/{name}", f"{url}/{name}", "") for name in ("a", "b")]
+    session = Session(jobs, tmp_path, {})
+    made, report = runner(tmp_path, jobs, session)
+    asyncio.run(made.apply_all(list(enumerate(jobs, 1)), parallel=2))
+    assert any("This queue can use up to 1 window." in line for line in report.lines)
+    assert all(status == "submitted" for status in session.store.status.values())
 
 
 def test_one_job_is_cancelled_while_the_others_go_on(tmp_path: Path) -> None:

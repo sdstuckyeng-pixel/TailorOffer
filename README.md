@@ -57,6 +57,17 @@ You need a key: [get one from OrcaRouter](https://www.orcarouter.ai/ref/ref_accd
 
 The first start downloads about 250 MB and takes a minute or two; after that it opens in seconds, also without a connection. Nothing else needs installing first (on Linux, `curl`). The first application brings the browser, about 430 MB more, and opens it in a window: on Linux that needs a desktop.
 
+#### TailorOffer CSV dashboard on Ubuntu
+
+From your TailorOffer checkout, run these commands in a desktop terminal with `uv` installed.
+
+```sh
+sudo apt install xclip
+uv run --locked --python 3.14 aihawk-csv --project "$PWD" --ui --parallel 10
+```
+
+`xclip` lets Firefox paste complete answers through the X11 clipboard. Press `m` to enable auto mode, then `d` to fill a dry run or `a` to apply. Automatic runs use one window per site host at a time. Press `b` to fill up to 10 supported one-page forms side by side for manual review and submission.
+
 ## Guides
 
 Written by the AIHawk team:
