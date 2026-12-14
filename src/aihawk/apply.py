@@ -40,6 +40,8 @@ from aihawk.store import Proof, safe_name
 
 OPEN_DEADLINE_S = 900.0
 OPEN_RETRY_S = 10.0
+WORKABLE_NOTICE_WAIT_S = 3.0
+COOKIE_NOTICE_POLL_S = 0.25
 # A form makes about ten requests a minute, and the service's limit is a window of up to a minute: the client's own retries
 # last 14 seconds. A call that gets no answer waits these many seconds, or as long as the service says, and tries again.
 RATE_WAITS = (20, 40, 60, 60)
@@ -267,6 +269,8 @@ You fill in one job application form in a browser, for the candidate, from the C
 - For gender, Hispanic or Latino origin, race, disability and veteran status, use the explicit answer from the candidate's
   saved answers when it matches an available choice. Never infer a disclosure from the CV, a name or the posting. When no
   answer is saved, use a "prefer not to say" choice if offered. Leave other unmatched disclosures for the candidate.
+- A screenshot shows the viewport. Use browser_snapshot to find controls elsewhere on the page, then use their
+  selectors to click them. If a cookie notice is blocking the form, choose its reject or necessary-only option where offered.
 - Upload the CV file at the path given to you to the resume field. Read the page with browser_snapshot before acting
   on it. A file input the page hides refuses the file, and the tool says so: give it instead to the button or label
   that opens the chooser, which is often `[aria-labelledby="<the input's label id>"] button`.
@@ -325,6 +329,79 @@ class Browser(Protocol):
 
 def tool_text(result: Any) -> str:
     return "\n".join(getattr(part, "text", "") for part in result.content if getattr(part, "text", ""))
+
+
+# Find elements inside open shadow roots as well as in the document.
+DEEP_ALL = (
+    "(window.__aihawkAll = window.__aihawkAll || (sel => { const out = []; const walk = root => { out.push(...root.querySelectorAll(sel));"
+    " root.querySelectorAll('*').forEach(e => { if (e.shadowRoot) walk(e.shadowRoot); }); }; walk(document); return out; }))"
+)
+DEEP_ONE = f"(window.__aihawkOne = window.__aihawkOne || (sel => {DEEP_ALL}(sel)[0] || null))"
+
+
+def deep(script: str) -> str:
+    """Make the script's document queries traverse open shadow roots."""
+    return script.replace("document.querySelectorAll(", f"{DEEP_ALL}(").replace("document.querySelector(", f"{DEEP_ONE}(")
+
+
+COOKIE_NOTICE = deep(r"""(() => {
+  const containers = '[aria-label],[aria-labelledby],dialog,[role=dialog],[role=alertdialog],[role=banner],'
+    + '[id*=cookie i],[class*=cookie i],[data-testid*=cookie i],#onetrust-banner-sdk';
+  const hint = /cookie[\s_-]*(?:consent|banner|notice|dialog|popup|preferences?|botdialog)|(?:consent|banner|notice)[\s_-]*cookie/i;
+  const words = el => (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+  const notice = el => {
+    if (!el.matches(containers)) return false;
+    const root = el.getRootNode();
+    const by = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
+    const name = [el.getAttribute('aria-label'), ...by.map(id => words(root.getElementById(id) || el))].join(' ');
+    return el.id === 'onetrust-banner-sdk' || hint.test([el.id, el.className, el.getAttribute('data-testid'), name].join(' '))
+      || (/\bcookies?\b/i.test(name) && el.matches('dialog,[role=dialog],[role=alertdialog],[role=banner]'))
+      || (el.matches('dialog,[role=dialog],[role=alertdialog],[role=banner]') && /\b(?:we use cookies|use of cookies|cookie consent)\b/i.test(words(el)));
+  };
+  const inNotice = el => {
+    for (let parent = el.parentElement || el.getRootNode().host; parent && parent !== document.body;
+         parent = parent.parentElement || parent.getRootNode().host) {
+      if (notice(parent)) return true;
+    }
+    return false;
+  };
+  const choices = [];
+  for (const el of document.querySelectorAll('button,[role=button],input[type=button]')) {
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true' || (el.form && el.type === 'submit')) continue;
+    if (el.tagName === 'A' && !/^#?$/.test(el.getAttribute('href') || '')) continue;
+    const label = (el.getAttribute('aria-label') || (el.tagName === 'INPUT' ? el.value : words(el))).trim();
+    const reject = /^(?:(?:reject|decline|deny)(?: all| all cookies| cookies)?|(?:use |allow )?only (?:necessary|essential)(?: cookies)?|(?:necessary|essential)(?: cookies)? only)$/i.test(label);
+    const accept = /^(?:accept(?: all| all cookies| cookies)?|allow all(?: cookies)?|ok|got it)$/i.test(label);
+    if (!(reject || accept) || !inNotice(el)) continue;
+    const rect = el.getBoundingClientRect(), style = getComputedStyle(el);
+    if (!rect.width || !rect.height || style.visibility !== 'visible') continue;
+    choices.push({el, reject});
+  }
+  const chosen = choices.find(choice => choice.reject) || choices[0];
+  if (!chosen) return '';
+  if (!chosen.el.hasAttribute('data-aihawk-cookie')) {
+    window.__aihawkCookieId = (window.__aihawkCookieId || 0) + 1;
+    chosen.el.setAttribute('data-aihawk-cookie', String(window.__aihawkCookieId));
+  }
+  return '[data-aihawk-cookie="' + chosen.el.getAttribute('data-aihawk-cookie') + '"]';
+})()""")
+
+
+async def dismiss_cookie_notice(session: Browser, *, wait_s: float = 0.0) -> bool:
+    """Use a cookie notice's own control. Selector clicks scroll to it even below the viewport."""
+    deadline = time.monotonic() + wait_s
+    while True:
+        # The page may still be replacing its document.
+        with suppress(Exception):
+            result = await session.call_tool("browser_evaluate", {"expression": COOKIE_NOTICE})
+            selector = json.loads(tool_text(result)) if not result.isError else None
+            if isinstance(selector, str) and re.fullmatch(r'\[data-aihawk-cookie="\d+"\]', selector):
+                click = await session.call_tool("browser_click", {"selector": selector})
+                return not click.isError
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        await asyncio.sleep(min(COOKIE_NOTICE_POLL_S, remaining))
 
 
 _PASTE_LOCK = asyncio.Lock()
@@ -692,8 +769,12 @@ async def fill_form(
                 return _blocked(MAIL_NOT_SIGNED_IN, MAILBOX_SIGNED_OUT, watch.turns)
             pictures = _images(result)
             seen += pictures
-            messages.append({"role": "tool", "tool_call_id": call.id, "content": tool_text(result) or "Done: what it shows comes next."})
-            watch.saw(name, arguments, tool_text(result), "".join(part["image_url"]["url"] for part in pictures))
+            content = tool_text(result)
+            if (result.isError and not watch.in_mailbox and "would have landed elsewhere" in content.lower()
+                    and await dismiss_cookie_notice(session)):
+                content += "\nThe cookie notice covering the page was dismissed. Read the form again before retrying the action."
+            messages.append({"role": "tool", "tool_call_id": call.id, "content": content or "Done: what it shows comes next."})
+            watch.saw(name, arguments, content, "".join(part["image_url"]["url"] for part in pictures))
         _trim_readings(messages)
         why, warning = await watch.after(client, model)
         if why:
@@ -1117,6 +1198,8 @@ async def apply_to_job(
             navigated = await session.call_tool("browser_navigate", {"url": job.apply_url})
             if navigated.isError:
                 return Outcome("blocked", f"the form did not load: {tool_text(navigated)}", reason=FORM_NOT_LOADED)
+            wait_notice = WORKABLE_NOTICE_WAIT_S if site_of(job.apply_url) == "apply.workable.com" else 0.0
+            await dismiss_cookie_notice(session, wait_s=wait_notice)
             return await run_on_page(FastTyping(session), tools, client, model, job, cv_text, answers, cv_file, shot, guidance, page_rules, account)
         finally:
             await session.call_tool("browser_close", {})

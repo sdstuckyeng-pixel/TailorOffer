@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from aihawk.apply import SYSTEM, tool_text
+from aihawk.apply import DEEP_ONE, SYSTEM, deep, dismiss_cookie_notice, tool_text
 from aihawk.jobright import FILL_PLATFORMS, PROFILE_DISCLOSURES, platform_of
 from aihawk.store import OWN_ANSWERS
 
@@ -44,20 +44,6 @@ UPLOAD_AGAIN_S = 2.0
 SETTLE_S = 1.0
 # After the resume is uploaded, a moment for the site to fill fields from it (Lever, Greenhouse).
 RESUME_SETTLE_S = 1.0
-
-# Every element a selector matches on the page and inside its shadow roots, nested ones too (SmartRecruiters draws its whole
-# form in one: document.querySelectorAll saw no field). Defined once per page, in the page's window.
-DEEP_ALL = (
-    "(window.__aihawkAll = window.__aihawkAll || (sel => { const out = []; const walk = root => { out.push(...root.querySelectorAll(sel));"
-    " root.querySelectorAll('*').forEach(e => { if (e.shadowRoot) walk(e.shadowRoot); }); }; walk(document); return out; }))"
-)
-DEEP_ONE = f"(window.__aihawkOne = window.__aihawkOne || (sel => {DEEP_ALL}(sel)[0] || null))"
-
-
-def deep(script: str) -> str:
-    """A page script that finds elements inside shadow roots as well: its document.querySelector(All) made deep."""
-    return script.replace("document.querySelectorAll(", f"{DEEP_ALL}(").replace("document.querySelector(", f"{DEEP_ONE}(")
-
 
 # Every field of the page, in one look. Each is marked with data-aihawk (a "q" number, apart from the keys' own marks) so
 # a selector reaches it. Radio and checkbox inputs come as groups, and so do Yes/No buttons drawn as buttons (Ashby).
@@ -191,7 +177,7 @@ OPTIONS = r"""(() => {
     .map(o => ({id: mark(o), label: (o.innerText || o.textContent || '').replace(/\s+/g, ' ').trim(), checked: o.getAttribute('aria-selected') === 'true'}));
 })()"""
 
-# The buttons and links that open a form or close a cookie banner, marked: what `open_form` may click.
+# The buttons and links that open a form, marked: what `open_form` may click.
 OPENERS = r"""(() => {
   const state = window.__aihawkq = window.__aihawkq || {n: 0};
   const mark = el => { if (!el.getAttribute('data-aihawk')) el.setAttribute('data-aihawk', 'q' + (++state.n)); return el.getAttribute('data-aihawk'); };
@@ -199,8 +185,7 @@ OPENERS = r"""(() => {
   const shown = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
   const all = Array.from(document.querySelectorAll('button, a, [role=button], input[type=button]')).filter(shown);
   const pick = re => { const el = all.find(b => re.test(words(b))); return el ? mark(el) : ''; };
-  return {cookies: pick(/^(reject all|decline all|reject|decline|only necessary|necessary only)$/i),
-          apply: pick(/^(apply|apply now|apply for this job|apply for this position|apply to this job|i'?m interested|easy apply|start application)$/i)};
+  return {apply: pick(/^(apply|apply now|apply for this job|apply for this position|apply to this job|i'?m interested|easy apply|start application)$/i)};
 })()"""
 
 # Which fields are still empty, for the person: each field's id, read again.
@@ -626,11 +611,15 @@ async def read_fields(browser: Any) -> list[Field]:
 
 
 async def open_form(browser: Any, wait_s: float | None = None) -> list[Field]:
-    """The form's fields once it is on the page: a cookie banner refused and an "Apply" button clicked on the way, as needed."""
-    waited, clicked = 0.0, set()
+    """Get the form's fields after dismissing a cookie notice and opening the form as needed."""
+    waited, opened = 0.0, False
     wait_s = FORM_WAIT_S if wait_s is None else wait_s
     fields: list[Field] = []
     while waited < wait_s:
+        if await dismiss_cookie_notice(browser):
+            await asyncio.sleep(FORM_POLL_S)
+            waited += FORM_POLL_S
+            continue
         fields = await read_fields(browser)
         if sum(1 for each in fields if each.kind != "file") >= FEW_FIELDS:
             # A form a site draws again a moment after it shows (Greenhouse's, once its script runs) replaces every field,
@@ -638,14 +627,16 @@ async def open_form(browser: Any, wait_s: float | None = None) -> list[Field]:
             await asyncio.sleep(SETTLE_S)
             again = await read_fields(browser)
             if [each.id for each in again] == [each.id for each in fields]:
-                return again
+                if not await dismiss_cookie_notice(browser):
+                    return again
+                await asyncio.sleep(FORM_POLL_S)
+                waited += FORM_POLL_S
             waited += SETTLE_S
             continue
-        found = await _json(browser, OPENERS) or {}
-        for what in ("cookies", "apply"):
-            target = str(found.get(what) or "")
-            if target and what not in clicked:
-                clicked.add(what)
+        if not opened:
+            found = await _json(browser, OPENERS) or {}
+            if target := found.get("apply"):
+                opened = True
                 with suppress(Exception):
                     await browser.call_tool("browser_click", {"selector": f'[data-aihawk="{target}"]'})
         await asyncio.sleep(FORM_POLL_S)
@@ -812,6 +803,7 @@ async def fill_page(
             if done.resume:
                 break
             await asyncio.sleep(UPLOAD_AGAIN_S)
+            await dismiss_cookie_notice(browser)
             fields = await read_fields(browser) or fields
             if (target := resume_input(fields)) is None:
                 break

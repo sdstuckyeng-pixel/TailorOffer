@@ -15,6 +15,7 @@ from mcp import ClientSession
 from mcp.client.stdio import stdio_client
 
 from aihawk.apply import _open_browser, _server, apply_to_job, server_parameters, tool_text
+from aihawk.config import DRY_RUN_ENV
 from aihawk.copilot import DESCRIBE, LISTEN, MOUNT_TOOLBAR
 from aihawk.database import Job
 from aihawk.quickfill import read_fields
@@ -37,6 +38,30 @@ CSP_FORM = b"""<!doctype html><title>Application with unassisted writing</title>
 <label>Why this job? <textarea id="original" name="original"></textarea></label>
 <h2>Other information</h2>
 <label>Availability <textarea id="availability" name="availability"></textarea></label>"""
+COOKIE_FORM = b"""<!doctype html><title>Apply</title>
+<style>
+  [data-ui=backdrop] { position: fixed; inset: 0; z-index: 1; background: #0005; }
+  [aria-label='Cookie Consent'] { position: relative; z-index: 2; margin-top: 200vh; }
+</style>
+<form method="post" action="/sent">
+  <label>Name <input id="name" name="name"></label>
+  <button type="button">Accept</button>
+  <button id="send" type="submit">Submit application</button>
+</form>
+<p id="cookie-choice">Pending</p>
+<div data-ui="backdrop"></div>
+<div aria-label="Cookie Consent">
+  <p>We use cookies</p><button type="button">Accept all</button>__DECLINE__
+</div>
+<script>
+  const notice = document.querySelector('[aria-label="Cookie Consent"]');
+  notice.addEventListener('click', event => {
+    if (event.target.tagName !== 'BUTTON') return;
+    document.querySelector('#cookie-choice').textContent = event.target.textContent;
+    document.querySelector('[data-ui=backdrop]').remove();
+    notice.remove();
+  });
+</script>"""
 
 # A form that sends itself when its select changes: the change is the send, and no button is pressed. It leaves for
 # another host (a second loopback address) by a form submit, which navigates the page.
@@ -124,6 +149,9 @@ class Site(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/csp-application":
             self._page(CSP_FORM)
+        elif self.path in ("/cookie-accept", "/cookie-decline"):
+            decline = b'<button type="button">Decline all</button>' if self.path == "/cookie-decline" else b""
+            self._page(COOKIE_FORM.replace(b"__DECLINE__", decline))
         elif self.path == "/select":
             self._page(SAME_SITE_SELECT)
         elif self.path == "/leave":
@@ -191,6 +219,25 @@ def test_the_form_is_sent_once_with_the_name_and_the_cv_and_what_the_page_said_i
     assert b"harmless-click-reached-the-page" in Site.posts[0]
     assert outcome.proof.verdict == "submitted" and "Thank you" in outcome.proof.text
     assert Path(outcome.proof.screenshot).read_bytes().startswith(b"\x89PNG")
+
+
+@pytest.mark.parametrize(("path", "choice"), [("cookie-accept", "Accept all"), ("cookie-decline", "Decline all")])
+def test_auto_apply_dismisses_a_cookie_banner_below_the_viewport(
+    site: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str, choice: str,
+) -> None:
+    monkeypatch.setenv(DRY_RUN_ENV, "1")
+    model = ScriptedModel(
+        [tool_call("browser_read_text", selector="#cookie-choice")],
+        [tool_call("browser_click", selector="#name")],
+        [tool_call("finish_form", status="ready", summary="form open", submit_selector="#send")],
+    )
+    url = site + path
+    job = Job("t:cookie", "Acme", "Engineer", "Rome", url, url, "d")
+    outcome = asyncio.run(apply_to_job(model, "m", job, "cv", "answers", tmp_path / "cv.pdf", tmp_path, tmp_path / "browser-profile"))
+    assert "Dry run" in outcome.summary
+    results = [message["content"] for message in model.requests[-1]["messages"] if message.get("role") == "tool"]
+    assert choice in results and "clicked #name" in results
+    assert not Site.posts
 
 
 def test_a_form_whose_send_control_is_in_a_shadow_root_reaches_ready_and_is_sent_once_by_the_app(site: str, tmp_path: Path) -> None:

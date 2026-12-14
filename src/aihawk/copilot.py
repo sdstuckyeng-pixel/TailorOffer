@@ -25,12 +25,12 @@ from pathlib import Path
 from typing import Any
 
 from aihawk import apply as apply_module
-from aihawk.apply import SYSTEM, FastTyping, _account_line, _open_browser, _server, fill_form, site_of, tool_text
+from aihawk.apply import SYSTEM, FastTyping, _account_line, _open_browser, _server, deep, fill_form, site_of, tool_text
 from aihawk.database import Job
 from aihawk.jobright import with_contact
 from aihawk.llm import SPEND, for_job, structured
 from aihawk.plugins import plugin_for
-from aihawk.quickfill import Filled, Timed, deep, facts_from, fill_page, load_learned, quick_platform
+from aihawk.quickfill import Filled, Timed, facts_from, fill_page, load_learned, quick_platform
 from aihawk.store import answers_text
 
 # How often the page is asked what keys were pressed, in seconds.

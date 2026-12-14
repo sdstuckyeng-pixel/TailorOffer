@@ -151,6 +151,22 @@ FORM = [
 ]  # fmt: skip
 
 
+def test_a_late_cookie_notice_is_dismissed_even_when_the_form_is_already_readable(monkeypatch: pytest.MonkeyPatch) -> None:
+    browser = FakeForm(FORM)
+    notice_checks = 0
+
+    async def dismiss(page: FakeForm) -> bool:
+        nonlocal notice_checks
+        assert page is browser
+        notice_checks += 1
+        return notice_checks == 2  # The overlay appeared while the already-mounted form settled.
+
+    monkeypatch.setattr(quickfill, "dismiss_cookie_notice", dismiss)
+    fields = asyncio.run(quickfill.open_form(browser))
+    assert len(fields) == len(FORM)
+    assert notice_checks == 4  # Read and settle the form again after dismissing the overlay.
+
+
 def test_a_form_is_filled_by_rule_then_the_model_once_for_the_rest(tmp_path: Path) -> None:
     browser = FakeForm(FORM)
     asked: list[str] = []
