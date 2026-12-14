@@ -245,9 +245,10 @@ def test_the_resume_fallback_can_only_read_and_give_the_file(tmp_path: Any, monk
     pdf.write_bytes(b"%PDF")
     seen: dict[str, Any] = {}
 
-    async def fill_form(browser: Any, tools: list[dict[str, Any]], *rest: Any) -> Any:
+    async def fill_form(browser: Any, tools: list[dict[str, Any]], *rest: Any, **options: Any) -> Any:
         seen["tools"] = {tool["function"]["name"] for tool in tools}
         seen["scope"] = rest[-1]
+        seen["check_action"] = options["check_action"]
         return SimpleNamespace(status="ready", summary="attached")
 
     monkeypatch.setattr(copilot_module, "fill_form", fill_form)
@@ -268,6 +269,7 @@ def test_the_resume_fallback_can_only_read_and_give_the_file(tmp_path: Any, monk
     asyncio.run(made._resume())
     assert seen["tools"] == {"browser_upload_files", "browser_snapshot"}
     assert "nothing else" in seen["scope"]
+    assert asyncio.run(seen["check_action"]("browser_navigate", {"url": "https://u/other"}))
 
 
 def test_a_narrow_task_comes_before_the_rules() -> None:

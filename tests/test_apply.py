@@ -191,6 +191,24 @@ def test_the_servers_way_of_driving_a_page_comes_after_the_rules_and_before_the_
     assert text.index(SYSTEM) < text.index("Try selectors first.") < text.index("About a site.")
 
 
+def test_manual_fill_action_checks_stop_navigation_before_it_reaches_the_browser() -> None:
+    browser = ScriptedBrowser({"#send": SUBMIT})
+    model = ScriptedModel([
+        tool_call("browser_navigate", url="https://u/next"),
+        tool_call("browser_press_key", key="Enter"),
+        tool_call("browser_type", selector="#name", text="Alex"),
+    ], ready(""))
+
+    async def check(name: str, arguments: dict[str, Any]) -> str:
+        return "" if name == "browser_type" else "Keep filling the current page."
+
+    result = asyncio.run(fill_form(browser, [], model, "m", "brief", check_action=check))
+    assert result.status == "ready"
+    assert [name for name, _ in browser.calls if name != "browser_evaluate"] == ["browser_type"]
+    replies = [message.get("content") for message in model.requests[-1]["messages"] if message.get("role") == "tool"]
+    assert replies.count("Keep filling the current page.") == 2
+
+
 def test_the_same_call_with_the_same_answer_is_warned_then_stopped_and_nothing_is_sent() -> None:
     browser = ScriptedBrowser()
     model = ScriptedModel(*[[tool_call("browser_press_key", key="End")] for _ in range(LOOP_STOP)])

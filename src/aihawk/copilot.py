@@ -70,8 +70,59 @@ _TOOLBAR = r"""((drain) => {
     root.append(toolbar, status);
     document.documentElement.appendChild(host);
 
+    const fit = document.createElement('button');
+    fit.type = 'button';
+    fit.id = 'fit-page';
+    let fittedBody, originalZoom, zoomPriority;
+    let manualSize = false;
+    const fitPage = (compact = false) => {
+      const doc = document.documentElement, body = document.body;
+      if (!body) return;
+      const width = Math.min(doc.clientWidth, window.visualViewport?.width || doc.clientWidth);
+      const height = Math.min(doc.clientHeight, window.visualViewport?.height || doc.clientHeight);
+      const widthFit = width / Math.max(width, doc.scrollWidth);
+      const workday = /(^|\.)(myworkdayjobs|myworkdaysite|workdayjobs)\.com$/i.test(location.hostname);
+      const accountAction = workday && [...doc.querySelectorAll('[data-automation-id="createAccountSubmitButton"], '
+        + '[data-automation-id="signInSubmitButton"]')].map(el => el.getBoundingClientRect()).find(box => box.width && box.height);
+      // Workday's terms and footer can make the document taller than the account step itself.
+      const formEnd = accountAction ? accountAction.bottom + scrollY + 12 : doc.scrollHeight;
+      const heightFit = height / Math.max(height, formEnd);
+      const fitStep = workday && (accountAction || heightFit >= 0.75);
+      const scale = compact ? Math.min(0.85, widthFit, heightFit)
+        : Math.min(widthFit, fitStep ? heightFit : 1);
+      if (!Number.isFinite(scale) || scale >= 0.98) return;
+      originalZoom = body.style.getPropertyValue('zoom');
+      zoomPriority = body.style.getPropertyPriority('zoom');
+      // Leave a little room at the edge so fractional layout rounding cannot clip a control.
+      body.style.setProperty('zoom', String(Math.max(accountAction ? 0.67 : 0.75, Math.floor(scale * 99) / 100)));
+      fittedBody = body;
+    };
+    const fitLabel = () => {
+      const active = fittedBody === document.body;
+      const label = active ? 'Actual size' : 'Fit page';
+      if (fit.textContent !== label) {
+        fit.textContent = label;
+        fit.setAttribute('aria-pressed', String(active));
+      }
+    };
+    const restoreSize = () => {
+      if (!fittedBody) return;
+      if (originalZoom) fittedBody.style.setProperty('zoom', originalZoom, zoomPriority);
+      else fittedBody.style.removeProperty('zoom');
+      fittedBody = null;
+    };
+    fit.addEventListener('click', () => {
+      manualSize = true;
+      if (fittedBody === document.body) restoreSize();
+      else fitPage(true);
+      fitLabel();
+    });
+    window.addEventListener('resize', () => {
+      if (!manualSize) restoreSize();
+    });
+
     const fieldSelector = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]), select, textarea,'
-      + ' [contenteditable=true], [role=combobox], [role=listbox], [role=textbox], [role=radiogroup], [role=radio], [role=checkbox], [role=switch]';
+      + ' [contenteditable=true], [aria-haspopup=listbox], [role=combobox], [role=listbox], [role=textbox], [role=radiogroup], [role=radio], [role=checkbox], [role=switch]';
     const remember = e => {
       const path = e.composedPath();
       if (path.includes(host)) return;
@@ -109,14 +160,16 @@ _TOOLBAR = r"""((drain) => {
       button.addEventListener('click', e => { e.stopPropagation(); request(action); });
       toolbar.appendChild(button);
     }
-    document.addEventListener('keydown', e => {
+    toolbar.appendChild(fit);
+    const shortcut = e => {
       const what = keys[e.code];
       if (!what || !e.altKey || e.ctrlKey || e.metaKey) return;
       e.preventDefault();
-      e.stopPropagation();
-      if (e.repeat) return;  // a key held down repeats: it counts once
-      request(what);
-    }, true);
+      e.stopImmediatePropagation();
+      if (e.type === 'keydown' && !e.repeat) request(what);
+    };
+    window.addEventListener('keydown', shortcut, true);
+    window.addEventListener('keyup', shortcut, true);
     state.say = (text, kind) => {
       status.style.background = kind === 'bad' ? '#b42318' : kind === 'busy' ? '#1d4ed8' : '#067647';
       status.textContent = text;
@@ -124,7 +177,11 @@ _TOOLBAR = r"""((drain) => {
       clearTimeout(state.hide);
       if (kind !== 'busy') state.hide = setTimeout(() => { status.hidden = true; }, 6000);
     };
-    state.mount = () => { if (!host.isConnected) document.documentElement.appendChild(host); };
+    state.mount = () => {
+      if (!host.isConnected) document.documentElement.appendChild(host);
+      if (!manualSize && fittedBody !== document.body) fitPage();
+      fitLabel();
+    };
   }
   window.__aihawk.mount();
   return {url: location.href, events: drain ? window.__aihawk.events.splice(0) : []};
@@ -156,11 +213,12 @@ DESCRIBE = r"""((id) => {
   const mark = el => { if (!el.getAttribute('data-aihawk')) el.setAttribute('data-aihawk', 'f' + (++state.n)); return el.getAttribute('data-aihawk'); };
   const words = el => (el ? (el.innerText || el.textContent || '') : '').replace(/\s+/g, ' ').trim();
   const isControl = el => !!el && (['INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName) || el.isContentEditable
+    || el.getAttribute('aria-haspopup') === 'listbox'
     || ['combobox', 'listbox', 'textbox', 'radio', 'checkbox', 'switch', 'radiogroup'].includes(el.getAttribute('role') || ''));
   let control = isControl(tagged) ? tagged
     : tagged.querySelector('input:not([type=hidden]), select, textarea, [role=combobox], [role=textbox], [contenteditable=true]');
   if (!control && tagged.closest('label')) control = tagged.closest('label').querySelector('input, select, textarea');
-  if (!control) control = tagged;
+  if (!control || control.matches('input:is([type=submit],[type=button],[type=reset],[type=image],[type=hidden],[type=file])')) return null;
   const labelOf = el => {
     if (el.labels && el.labels.length) return words(el.labels[0]);
     const by = el.getAttribute('aria-labelledby');
@@ -295,8 +353,30 @@ PAGE_TASK = """\
 You work on the page the candidate has open, at their request: fill every field of this page as it is now, the resume
 upload included, by the rules above. Stay on this page: never click Next, Continue, Review, Submit, Apply or anything that
 leaves the page or sends the form; never open the mailbox or another site. If the page asks for an emailed code, a login or
-something only the candidate can give, leave it. When the page's fields are done, call finish_form with status ready and the
-selector of the page's next or send control (it will not be clicked); with nothing to fill, call finish_form at once."""
+something only the candidate can give, leave it. When the page's fields are done, call finish_form with status ready and
+an empty submit_selector; with nothing to fill, call finish_form at once."""
+
+MANUAL_READ_TOOLS = frozenset({"browser_snapshot", "browser_read_text", "browser_read_html", "browser_take_screenshot", "browser_status"})
+MANUAL_FIELD_TOOLS = frozenset({"browser_click", "browser_type", "browser_select_option", "browser_upload_files"})
+MANUAL_CONTROL = deep(r"""((selector, action) => {
+  let el;
+  try { el = document.querySelector(selector); } catch { return false; }
+  if (!el) return false;
+  const control = el.closest('input, textarea, select, button, a, label, [role], [contenteditable=true]') || el;
+  const label = control.tagName === 'LABEL' ? control.control : null;
+  const target = label || control;
+  if (target.disabled || target.getAttribute('aria-disabled') === 'true' || control.closest('a[href]')) return false;
+  if (target.matches('button[type=submit], input:is([type=submit],[type=reset],[type=image])')
+      || (target.tagName === 'BUTTON' && target.form && target.type === 'submit')) return false;
+  const editor = 'textarea, input:not([type=hidden],[type=button],[type=file],[type=checkbox],[type=radio]), [contenteditable=true]';
+  if (action === 'browser_type') return target.matches(editor) && !target.readOnly;
+  if (action === 'browser_select_option') return target.matches('select');
+  const words = target.getAttribute('aria-label') || target.innerText || '';
+  const filePicker = target.matches('input[type=file]') || (target.matches('button,[role=button]') && /^(upload|attach|choose file|browse)(\b|$)/i.test(words.trim()));
+  if (action === 'browser_upload_files') return filePicker;
+  return filePicker || target.matches(editor + ',select,input[type=radio],input[type=checkbox],[aria-haspopup=listbox]'
+    + ',[role=combobox],[role=option],[role=radio],[role=checkbox],[role=switch],[role=listbox]');
+})""")
 
 
 class Copilot:
@@ -651,7 +731,7 @@ class Copilot:
                 done = await fill_page(
                     self.browser, facts=facts_from(self.answers(), resume_text), learned=load_learned(session.config.data_dir),
                     learned_folder=session.config.data_dir, company=job.company, brief=f"The form: {job.url}\n{self._brief()}",
-                    structured=ask, attach=attach, status=status,
+                    structured=ask, attach=attach, status=status, open_posting=go_to_form,
                 )
             if platform_of(self.last_url or job.url) == "rippling":
                 result = await self.browser.call_tool("browser_evaluate", {"expression": RIPPLING_APPLY})
@@ -672,6 +752,19 @@ class Copilot:
         await self._toast(toast, "bad" if done.incomplete or done.submit_issue else "ok")
         return done
 
+    async def _manual_action_issue(self, name: str, arguments: dict[str, Any]) -> str:
+        """Keep a shortcut's model on the current form and away from its navigation controls."""
+        if name in MANUAL_READ_TOOLS:
+            return ""
+        if name == "browser_press_key" and arguments.get("key") in ("Escape", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"):
+            return ""
+        if name in MANUAL_FIELD_TOOLS and isinstance(selector := arguments.get("selector"), str) and selector:
+            expression = f"{MANUAL_CONTROL}({json.dumps(selector)}, {json.dumps(name)})"
+            checked = await self.browser.call_tool("browser_evaluate", {"expression": expression})
+            if not checked.isError and tool_text(checked).strip() == "true":
+                return ""
+        return "This shortcut only fills fields on the current page. Leave navigation, sign-in and submission to the candidate."
+
     async def _agent(self, task: str, scope: str = "", tools: list[dict[str, Any]] | None = None) -> Any:
         """The automatic form filler, on the page as it is, for `task`: it never sends, and stays on the page."""
         assert self.current is not None
@@ -679,9 +772,12 @@ class Copilot:
         plugin = plugin_for(job.url, self.session.plugins)
         guidance = plugin.instructions if plugin else ""
         brief = (f"The form: {self.last_url or job.url}\n{self._brief()}\n\n{task}\n"
-                 "The AIHawk toolbar is for the user. Work only with the site's form controls.")
+                 "The AIHawk toolbar is for the user. Work only with the site's form controls. Leave submit_selector empty.")
+        allowed = MANUAL_READ_TOOLS | MANUAL_FIELD_TOOLS | {"browser_press_key"}
+        available = [tool for tool in (self.tools if tools is None else tools) if tool["function"]["name"] in allowed]
         report = await fill_form(
-            self.browser, self.tools if tools is None else tools, self.session.client, self.session.config.model, brief, guidance, self.rules, scope,
+            self.browser, available, self.session.client, self.session.config.model, brief, guidance, self.rules, scope,
+            check_action=self._manual_action_issue,
         )
         self.say(f"[{number}] {report.summary[:300]}")
         return report

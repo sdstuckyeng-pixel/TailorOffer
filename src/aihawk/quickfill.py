@@ -622,31 +622,31 @@ async def read_fields(browser: Any) -> list[Field]:
     return [Field.read(each) for each in (seen or {}).get("fields", [])] if isinstance(seen, dict) else []
 
 
-async def open_form(browser: Any, wait_s: float | None = None) -> list[Field]:
+async def open_form(browser: Any, wait_s: float | None = None, *, open_posting: bool = True) -> list[Field]:
     """Get the form's fields after dismissing a cookie notice and opening the form as needed."""
     waited, opened = 0.0, False
     open_tries = 0
     wait_s = FORM_WAIT_S if wait_s is None else wait_s
     fields: list[Field] = []
     while waited < wait_s:
-        if await dismiss_cookie_notice(browser):
+        if open_posting and await dismiss_cookie_notice(browser):
             await asyncio.sleep(FORM_POLL_S)
             waited += FORM_POLL_S
             continue
         fields = await read_fields(browser)
-        if sum(1 for each in fields if each.kind != "file") >= FEW_FIELDS:
+        if fields and (not open_posting or sum(1 for each in fields if each.kind != "file") >= FEW_FIELDS):
             # A form a site draws again a moment after it shows (Greenhouse's, once its script runs) replaces every field,
             # and the marks with them: it is read until two looks a moment apart find the same fields.
             await asyncio.sleep(SETTLE_S)
             again = await read_fields(browser)
             if [each.id for each in again] == [each.id for each in fields]:
-                if not await dismiss_cookie_notice(browser):
+                if not open_posting or not await dismiss_cookie_notice(browser):
                     return again
                 await asyncio.sleep(FORM_POLL_S)
                 waited += FORM_POLL_S
             waited += SETTLE_S
             continue
-        if not opened and open_tries < FORM_OPEN_TRIES:
+        if open_posting and not opened and open_tries < FORM_OPEN_TRIES:
             found = await _json(browser, OPENERS) or {}
             if target := found.get("apply"):
                 open_tries += 1
@@ -793,6 +793,7 @@ async def fill_page(
     structured: Callable[..., Awaitable[dict[str, Any]]],
     attach: Callable[[str], Awaitable[bool]] | None,
     status: Callable[[str], Awaitable[None]] | None = None,
+    open_posting: bool = True,
 ) -> Filled:
     """Fill the open form using the resume, saved answers and the model. Recheck for questions revealed by those answers.
 
@@ -804,7 +805,7 @@ async def fill_page(
 
     done = Filled()
     await say("Reading the form…")
-    fields = await open_form(browser)
+    fields = await open_form(browser, open_posting=open_posting)
     await say(f"{len(fields)} fields found ({sum(1 for each in fields if each.required)} required)")
     if not fields:
         done.failed.append("no form found on the page")
@@ -818,7 +819,8 @@ async def fill_page(
             if done.resume:
                 break
             await asyncio.sleep(UPLOAD_AGAIN_S)
-            await dismiss_cookie_notice(browser)
+            if open_posting:
+                await dismiss_cookie_notice(browser)
             fields = await read_fields(browser) or fields
             if (target := resume_input(fields)) is None:
                 break

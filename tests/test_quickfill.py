@@ -295,6 +295,23 @@ def test_follow_up_fields_are_filled_and_missing_fields_are_reported_after_the_f
     assert done.missing == ["Reference's name"]
 
 
+def test_filling_the_current_page_does_not_follow_an_apply_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Posting(FakeForm):
+        async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
+            if name == "browser_evaluate" and (arguments or {}).get("expression") == quickfill.OPENERS:
+                raise AssertionError("The shortcut must stay on the current page")
+            return await super().call_tool(name, arguments)
+
+    async def dismiss(*_: Any) -> bool:
+        raise AssertionError("Dismissal can reload the current page")
+
+    monkeypatch.setattr(quickfill, "dismiss_cookie_notice", dismiss)
+    monkeypatch.setattr(quickfill, "FORM_POLL_S", 0.01)
+    page = Posting([])
+    assert asyncio.run(quickfill.open_form(page, wait_s=0.01, open_posting=False)) == []
+    assert not page.calls
+
+
 @pytest.mark.parametrize("redrawn_at", [2, 3])  # while the form is first read; after it was taken as drawn
 def test_a_form_drawn_again_after_it_is_read_is_read_again_not_acted_on_by_old_marks(tmp_path: Path, redrawn_at: int) -> None:
     browser = RedrawnForm(list(FORM_SIMPLE), redrawn_at)

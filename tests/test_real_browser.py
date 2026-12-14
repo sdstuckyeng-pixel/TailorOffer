@@ -16,7 +16,7 @@ from mcp.client.stdio import stdio_client
 
 from aihawk.apply import _open_browser, _server, apply_to_job, server_parameters, tool_text
 from aihawk.config import DRY_RUN_ENV
-from aihawk.copilot import DESCRIBE, LISTEN, MOUNT_TOOLBAR, RIPPLING_APPLY
+from aihawk.copilot import DESCRIBE, LISTEN, MANUAL_CONTROL, MOUNT_TOOLBAR, RIPPLING_APPLY
 from aihawk.database import Job
 from aihawk.quickfill import open_form, read_fields
 from fakes import ScriptedModel, tool_call
@@ -67,6 +67,27 @@ RIPPLING_FORM = b"""<!doctype html><title>Apply</title>
   <div style="height:200vh">Application</div>
   <button type="submit" data-testid="Apply" __ATTRIBUTES__>Apply</button>
 </form>"""
+WIDE_FORM = b"""<!doctype html><title>Wide application</title>
+<style>
+  body { margin: 0; }
+  form { width: 125vw; min-height: 115vh; display: flex; flex-direction: column; justify-content: space-between; }
+  label { margin: 80px auto 0; }
+  button { align-self: end; }
+</style>
+<form method="post" action="/sent">
+  <label>Email <input id="email" type="email" value="candidate@example.com"></label>
+  <button id="send" type="submit">Create Account</button>
+</form>
+<script>
+  document.body.dataset.shortcutHits = '0';
+  const otherShortcut = e => {
+    if (e.altKey && (e.code === 'KeyF' || e.code === 'KeyA')) {
+      document.body.dataset.shortcutHits = String(Number(document.body.dataset.shortcutHits) + 1);
+    }
+  };
+  document.addEventListener('keydown', otherShortcut, true);
+  document.addEventListener('keyup', otherShortcut, true);
+</script>"""
 
 # A form that sends itself when its select changes: the change is the send, and no button is pressed. It leaves for
 # another host (a second loopback address) by a form submit, which navigates the page.
@@ -154,6 +175,8 @@ class Site(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/csp-application":
             self._page(CSP_FORM)
+        elif self.path == "/wide-application":
+            self._page(WIDE_FORM)
         elif self.path in ("/cookie-accept", "/cookie-decline"):
             decline = b'<button type="button">Decline all</button>' if self.path == "/cookie-decline" else b""
             self._page(COOKIE_FORM.replace(b"__DECLINE__", decline))
@@ -354,6 +377,49 @@ def test_rippling_apply_is_revealed_without_sending_the_form(site: str, tmp_path
                 assert await open_form(session, wait_s=0.01) == []
             finally:
                 await session.call_tool("browser_close", {})
+
+    asyncio.run(check())
+    assert not Site.posts
+
+
+def test_fit_view_keeps_form_controls_visible_and_shortcuts_on_the_page(site: str, tmp_path: Path) -> None:
+    async def check() -> None:
+        async with _server(tmp_path, tmp_path / "browser") as (session, _):
+            async def call(name: str, **args: Any) -> str:
+                result = await session.call_tool(name, args)
+                assert not result.isError, tool_text(result)
+                return tool_text(result)
+
+            async def evaluate(expression: str) -> Any:
+                return json.loads(await call("browser_evaluate", expression=expression))
+
+            await _open_browser(session, tmp_path / "browser-profile")
+            try:
+                await call("browser_navigate", url=site + "wide-application")
+                send_fits = "(() => { const r = document.querySelector('#send').getBoundingClientRect(); return r.right <= innerWidth && r.bottom <= innerHeight; })()"
+                assert not await evaluate(send_fits)
+                await evaluate(MOUNT_TOOLBAR)
+                diagnostics = """(() => {
+                  const r = document.querySelector('#send').getBoundingClientRect();
+                  return {right: r.right, bottom: r.bottom, innerWidth, innerHeight,
+                    scrollWidth: document.documentElement.scrollWidth, scrollHeight: document.documentElement.scrollHeight, zoom: document.body.style.zoom};
+                })()"""
+                assert await evaluate(send_fits), await evaluate(diagnostics)
+                await call("browser_click", selector="#fit-page")
+                assert not await evaluate(send_fits)
+                await call("browser_click", selector="#fit-page")
+                assert await evaluate(send_fits)
+                assert await evaluate("document.querySelector('#email').value") == "candidate@example.com"
+
+                await call("browser_click", selector="#email")
+                await call("browser_press_key", key="Alt+f")
+                await call("browser_press_key", key="Alt+a")
+                assert [item["what"] for item in (await evaluate(LISTEN))["events"]] == ["field", "all"]
+                assert await evaluate("document.body.dataset.shortcutHits") == "0"
+                assert await evaluate(f'{MANUAL_CONTROL}("#email", "browser_type")') is True
+                assert await evaluate(f'{MANUAL_CONTROL}("#send", "browser_click")') is False
+            finally:
+                await call("browser_close")
 
     asyncio.run(check())
     assert not Site.posts

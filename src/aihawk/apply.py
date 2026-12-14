@@ -711,10 +711,11 @@ async def _not_one(session: Browser, selector: str) -> str:
 
 async def fill_form(
     session: Browser, tools: list[dict[str, Any]], client: AsyncOpenAI, model: str, brief: str, guidance: str = "", page_rules: str = "",
-    scope: str = "",
+    scope: str = "", *, check_action: Callable[[str, dict[str, Any]], Awaitable[str]] | None = None,
 ) -> Report:
     """The model works on the open page until it calls finish_form; returns how it ended. There is no limit on steps:
-    a form takes the steps it needs, and the watch ends a run that goes nowhere."""
+    a form takes the steps it needs, and the watch ends a run that goes nowhere. A manual action check keeps the model on
+    the current page, so that run does not need to identify a submit control."""
     ask = ASK.get()
     offered = [*tools, FINISH_TOOL, *([ASK_TOOL] if ask else [])]
     messages: list[Any] = [{"role": "system", "content": instructions(guidance, page_rules, ask is not None, scope)}, {"role": "user", "content": brief}]
@@ -739,7 +740,8 @@ async def fill_form(
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": "Those arguments are not valid JSON."})
                 continue
             if name == "finish_form":
-                if arguments.get("status") == "ready" and (doubt := await _not_one(session, str(arguments.get("submit_selector", "")))):
+                if (check_action is None and arguments.get("status") == "ready"
+                        and (doubt := await _not_one(session, str(arguments.get("submit_selector", ""))))):
                     messages.append({"role": "tool", "tool_call_id": call.id, "content": doubt})
                     watch.saw(name, arguments, doubt)
                     continue
@@ -765,6 +767,10 @@ async def fill_form(
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": content})
                 watch.saw(name, arguments, content)
                 continue
+            if check_action is not None and (denied := await check_action(name, arguments)):
+                messages.append({"role": "tool", "tool_call_id": call.id, "content": denied})
+                watch.saw(name, arguments, denied)
+                continue
             # The plugins say two visits to the mailbox; the code holds the model to it, whatever it reasons.
             if name == "browser_navigate" and watch.one_visit_too_many(str(arguments.get("url", ""))):
                 return _blocked(NO_CODE, NO_CODE_REASON, watch.turns)
@@ -775,7 +781,7 @@ async def fill_form(
             pictures = _images(result)
             seen += pictures
             content = tool_text(result)
-            if (result.isError and not watch.in_mailbox and "would have landed elsewhere" in content.lower()
+            if (check_action is None and result.isError and not watch.in_mailbox and "would have landed elsewhere" in content.lower()
                     and await dismiss_cookie_notice(session)):
                 content += "\nThe cookie notice covering the page was dismissed. Read the form again before retrying the action."
             messages.append({"role": "tool", "tool_call_id": call.id, "content": content or "Done: what it shows comes next."})
