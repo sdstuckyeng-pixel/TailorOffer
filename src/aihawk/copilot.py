@@ -88,8 +88,7 @@ _TOOLBAR = r"""((drain) => {
       const formEnd = accountAction ? accountAction.bottom + scrollY + 12 : doc.scrollHeight;
       const heightFit = height / Math.max(height, formEnd);
       const fitStep = workday && (accountAction || heightFit >= 0.75);
-      const scale = compact ? Math.min(0.85, widthFit, heightFit)
-        : Math.min(widthFit, fitStep ? heightFit : 1);
+      const scale = compact ? Math.min(0.85, widthFit, heightFit) : fitStep ? heightFit : 1;
       if (!Number.isFinite(scale) || scale >= 0.98) return;
       originalZoom = body.style.getPropertyValue('zoom');
       zoomPriority = body.style.getPropertyPriority('zoom');

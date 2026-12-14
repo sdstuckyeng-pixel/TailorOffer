@@ -1159,7 +1159,8 @@ def server_parameters(upload_dir: Path, home: Path, *, hidden: bool = False) -> 
         # (a Jobright scrape, once signed in) asks for no window.
         "STEALTHFOX_HEADLESS": "1" if hidden else "0",
     }
-    return StdioServerParameters(command=sys.executable, args=["-m", "invisible_playwright_mcp"], env=environment)
+    module = "invisible_playwright_mcp" if hidden else "aihawk.browser_server"
+    return StdioServerParameters(command=sys.executable, args=["-m", module], env=environment)
 
 
 @asynccontextmanager

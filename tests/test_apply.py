@@ -50,10 +50,14 @@ def ready(selector: str = "#send") -> list[Any]:
 def test_the_browser_is_given_the_environment_without_the_model_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ORCAROUTER_API_KEY", "secret")
     monkeypatch.setenv("PATH_ALIKE", "kept")
-    environment = server_parameters(tmp_path, tmp_path).env
+    visible = server_parameters(tmp_path, tmp_path)
+    environment = visible.env
     assert "ORCAROUTER_API_KEY" not in environment and environment["PATH_ALIKE"] == "kept"
     assert environment["STEALTHFOX_HEADLESS"] == "0"  # applying happens in a window the person sees
-    assert server_parameters(tmp_path, tmp_path, hidden=True).env["STEALTHFOX_HEADLESS"] == "1"
+    assert visible.args == ["-m", "aihawk.browser_server"]
+    hidden = server_parameters(tmp_path, tmp_path, hidden=True)
+    assert hidden.env["STEALTHFOX_HEADLESS"] == "1"
+    assert hidden.args == ["-m", "invisible_playwright_mcp"]
 
 
 @pytest.fixture(autouse=True)

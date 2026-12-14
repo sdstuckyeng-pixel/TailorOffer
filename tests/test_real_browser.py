@@ -404,11 +404,14 @@ def test_fit_view_keeps_form_controls_visible_and_shortcuts_on_the_page(site: st
                   return {right: r.right, bottom: r.bottom, innerWidth, innerHeight,
                     scrollWidth: document.documentElement.scrollWidth, scrollHeight: document.documentElement.scrollHeight, zoom: document.body.style.zoom};
                 })()"""
+                assert not await evaluate(send_fits)
+                assert await evaluate("document.body.style.zoom") == ""
+                await call("browser_click", selector="#fit-page")
                 assert await evaluate(send_fits), await evaluate(diagnostics)
                 await call("browser_click", selector="#fit-page")
                 assert not await evaluate(send_fits)
                 await call("browser_click", selector="#fit-page")
-                assert await evaluate(send_fits)
+                assert await evaluate(send_fits), await evaluate(diagnostics)
                 assert await evaluate("document.querySelector('#email').value") == "candidate@example.com"
 
                 await call("browser_click", selector="#email")
