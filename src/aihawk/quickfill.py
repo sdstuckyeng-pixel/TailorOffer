@@ -31,6 +31,7 @@ LEARNED_FILE = "form-answers.json"
 # How long a form may take to appear after the page opens (React forms draw themselves a moment later).
 FORM_WAIT_S = 20.0
 FORM_POLL_S = 1.0
+FORM_OPEN_TRIES = 2
 # A form with fewer fields than this is not open yet: an "Apply" button may open it.
 FEW_FIELDS = 3
 # Waits after opening a list or typing into a search box, for its options to show.
@@ -44,6 +45,8 @@ UPLOAD_AGAIN_S = 2.0
 SETTLE_S = 1.0
 # After the resume is uploaded, a moment for the site to fill fields from it (Lever, Greenhouse).
 RESUME_SETTLE_S = 1.0
+# Answering a question can reveal more fields. Usually the first pass covers the entire form.
+FOLLOW_UP_PASSES = 2
 
 # Every field of the page, in one look. Each is marked with data-aihawk (a "q" number, apart from the keys' own marks) so
 # a selector reaches it. Radio and checkbox inputs come as groups, and so do Yes/No buttons drawn as buttons (Ashby).
@@ -183,7 +186,8 @@ OPENERS = r"""(() => {
   const mark = el => { if (!el.getAttribute('data-aihawk')) el.setAttribute('data-aihawk', 'q' + (++state.n)); return el.getAttribute('data-aihawk'); };
   const words = el => (el.innerText || el.textContent || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
   const shown = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-  const all = Array.from(document.querySelectorAll('button, a, [role=button], input[type=button]')).filter(shown);
+  const all = Array.from(document.querySelectorAll('button, a, [role=button], input[type=button]'))
+    .filter(el => shown(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true' && !(el.form && el.type === 'submit'));
   const pick = re => { const el = all.find(b => re.test(words(b))); return el ? mark(el) : ''; };
   return {apply: pick(/^(apply|apply now|apply for this job|apply for this position|apply to this job|i'?m interested|easy apply|start application)$/i)};
 })()"""
@@ -194,7 +198,10 @@ STILL_EMPTY = r"""((ids) => ids.filter(id => {
   if (!el) return false;
   if (el.type === 'radio' || el.type === 'checkbox') return !(el.name ? el.getRootNode().querySelectorAll('input[name="' + CSS.escape(el.name) + '"]:checked').length : el.checked);
   if (el.type === 'file') return !(el.files && el.files.length);
-  if ('value' in el && el.tagName !== 'BUTTON') {
+  if (el.isContentEditable) return !(el.innerText || '').trim();
+  if (el.tagName === 'BUTTON') return !Array.from(el.parentElement.children).some(button => button.tagName === 'BUTTON'
+    && (button.getAttribute('aria-pressed') === 'true' || /(^|[_-])(selected|active|checked)/i.test(button.className)));
+  if ('value' in el) {
     if (el.value) return false;
     const box = el.closest('[class*="control"]');
     return !(box && (box.innerText || '').trim() && !/^(select|choose|--)/i.test((box.innerText || '').trim()));
@@ -293,6 +300,10 @@ class Filled:
     missing: list[str] = field(default_factory=list)  # required fields still empty, by their words
     failed: list[str] = field(default_factory=list)  # fields an action did not work on
     submit_issue: str = ""  # why the site's final button needs attention, when checked
+
+    @property
+    def incomplete(self) -> bool:
+        return bool(self.missing or self.failed or not self.resume)
 
     def words(self) -> str:
         parts = [f"{self.by_rule} by your answers"]
@@ -614,6 +625,7 @@ async def read_fields(browser: Any) -> list[Field]:
 async def open_form(browser: Any, wait_s: float | None = None) -> list[Field]:
     """Get the form's fields after dismissing a cookie notice and opening the form as needed."""
     waited, opened = 0.0, False
+    open_tries = 0
     wait_s = FORM_WAIT_S if wait_s is None else wait_s
     fields: list[Field] = []
     while waited < wait_s:
@@ -634,12 +646,13 @@ async def open_form(browser: Any, wait_s: float | None = None) -> list[Field]:
                 waited += FORM_POLL_S
             waited += SETTLE_S
             continue
-        if not opened:
+        if not opened and open_tries < FORM_OPEN_TRIES:
             found = await _json(browser, OPENERS) or {}
             if target := found.get("apply"):
-                opened = True
+                open_tries += 1
                 with suppress(Exception):
-                    await browser.call_tool("browser_click", {"selector": f'[data-aihawk="{target}"]'})
+                    result = await browser.call_tool("browser_click", {"selector": f'[data-aihawk="{target}"]'})
+                    opened = not result.isError
         await asyncio.sleep(FORM_POLL_S)
         waited += FORM_POLL_S
     return fields
@@ -781,9 +794,10 @@ async def fill_page(
     attach: Callable[[str], Awaitable[bool]] | None,
     status: Callable[[str], Awaitable[None]] | None = None,
 ) -> Filled:
-    """The open form filled: the resume uploaded, the fixed answers by rule, the remembered ones, then the model once for the
-    rest. Nothing is sent. `attach(input_id)` uploads the resume to that file input; `structured(system, user, name, schema)`
-    asks the model."""
+    """Fill the open form using the resume, saved answers and the model. Recheck for questions revealed by those answers.
+
+    `attach(input_id)` uploads the resume to that input; `structured(system, user, name, schema)` asks the model.
+    The person reviews and sends the form."""
     async def say(text: str) -> None:
         if status is not None:
             await status(text)
@@ -814,31 +828,31 @@ async def fill_page(
             # A site may fill fields from the resume (Lever, Greenhouse): what it wrote is read before deciding.
             await asyncio.sleep(RESUME_SETTLE_S)
             fields = await read_fields(browser) or fields
-    await say(f"Resume {'uploaded' if done.resume else 'NOT uploaded'}. Filling your answers…" if attach is not None else "Filling your answers…")
-    left: list[Field] = []
-    for at, item in enumerate(fields):
-        if item.kind == "file":
-            continue
-        if not await _here(browser, item):
-            # The page drew its form again: the fields are read afresh, and this one found by what it is.
-            fields[at:] = await _again(browser, fields[at:])
-            item = fields[at]
-        if item.kind == "combobox" and not item.options and fact_for(item) not in ("location", ""):
-            item.options = await list_options(browser, item)
-        decision = by_rule(item, facts) or from_learned(item, learned)
-        if decision is None:
-            if not item.current.strip() and (item.required or item.kind in ("textarea", "text", "select", "radio", "buttons", "combobox")):
-                left.append(item)
-            continue
-        if decision.action == "leave":
-            continue  # left empty on purpose (an optional field the answer says to skip): neither filled nor asked
-        if await act(browser, item, decision):
-            done.by_rule += decision.by == "rule"
-            done.learned += decision.by == "learned"
-        else:
-            done.failed.append(item.words[:60])
-    left = [item for item in left if item.required or item.kind != "check"]
-    if left:
+    async def answer_fields(pending: list[Field]) -> None:
+        left: list[Field] = []
+        for at, item in enumerate(pending):
+            if item.kind == "file":
+                continue
+            if not await _here(browser, item):
+                # A redraw can replace the controls with new IDs while the same questions stay on the page.
+                pending[at:] = await _again(browser, pending[at:])
+                item = pending[at]
+            if item.kind == "combobox" and not item.options and fact_for(item) not in ("location", ""):
+                item.options = await list_options(browser, item)
+            decision = by_rule(item, facts) or from_learned(item, learned)
+            if decision is None:
+                if not item.current.strip() and (item.required or item.kind in ("textarea", "text", "select", "radio", "buttons", "combobox")):
+                    left.append(item)
+                continue
+            if decision.action == "leave":
+                continue  # left empty on purpose (an optional field the answer says to skip): neither filled nor asked
+            if await act(browser, item, decision):
+                done.by_rule += decision.by == "rule"
+                done.learned += decision.by == "learned"
+            else:
+                done.failed.append(item.words[:60])
+        if not left:
+            return
         await say(f"Asking AI about {len(left)} question{'s' if len(left) > 1 else ''}…")
         for item in left:
             if item.kind == "combobox" and not item.options:
@@ -863,10 +877,36 @@ async def fill_page(
                 remember(learned_folder, learned, item, decision, company)
             else:
                 done.failed.append(item.words[:60])
-    required = [each for each in fields if each.required and each.kind != "file"]
-    empty = await _json(browser, f"{STILL_EMPTY}({json.dumps([each.id for each in required])})") or []
-    names = {each.id: each.words for each in required}
-    done.missing = [names[each] for each in empty if each in names]
+
+    await say(f"Resume {'uploaded' if done.resume else 'NOT uploaded'}. Filling your answers…" if attach is not None else "Filling your answers…")
+    seen = {_what(item): item.required for item in fields}
+    await answer_fields(fields)
+    for _ in range(FOLLOW_UP_PASSES):
+        await asyncio.sleep(SETTLE_S)
+        current = await read_fields(browser)
+        follow_up = [
+            item for item in current if item.kind != "file" and not item.current.strip()
+            and ((key := _what(item)) not in seen or (item.required and not seen[key]))
+        ]
+        if not follow_up:
+            break
+        await say(f"Filling {len(follow_up)} newly shown fields…")
+        seen.update((_what(item), item.required) for item in follow_up)
+        await answer_fields(follow_up)
+    else:
+        await asyncio.sleep(SETTLE_S)
+        current = await read_fields(browser)
+    if not current:
+        done.failed.append("could not verify the fields after filling")
+        return done
+    attached_resume = resume_input(current) if done.resume else None
+    required = {item.id: item.words for item in current if item.required and item is not attached_resume}
+    if required:
+        empty = await _json(browser, f"{STILL_EMPTY}({json.dumps(list(required))})")
+        if isinstance(empty, list):
+            done.missing = [required[item] for item in empty if item in required]
+        else:
+            done.failed.append("could not check which required fields are empty")
     return done
 
 

@@ -18,7 +18,7 @@ from aihawk.apply import _open_browser, _server, apply_to_job, server_parameters
 from aihawk.config import DRY_RUN_ENV
 from aihawk.copilot import DESCRIBE, LISTEN, MOUNT_TOOLBAR, RIPPLING_APPLY
 from aihawk.database import Job
-from aihawk.quickfill import read_fields
+from aihawk.quickfill import open_form, read_fields
 from fakes import ScriptedModel, tool_call
 
 pytestmark = pytest.mark.browser
@@ -163,6 +163,8 @@ class Site(BaseHTTPRequestHandler):
             self._page(RIPPLING_FORM.replace(b"__ATTRIBUTES__", b'aria-disabled="true"'))
         elif self.path == "/rippling-hidden":
             self._page(RIPPLING_FORM.replace(b"__ATTRIBUTES__", b"hidden"))
+        elif self.path == "/rippling-sticky":
+            self._page(RIPPLING_FORM.replace(b"__ATTRIBUTES__", b'style="position:fixed;bottom:16px;right:16px;width:90px;height:40px"'))
         elif self.path == "/select":
             self._page(SAME_SITE_SELECT)
         elif self.path == "/leave":
@@ -291,7 +293,8 @@ def test_browser_toolbar_queues_the_same_actions_as_the_keyboard(site: str, tmp_
                 layout = """(() => {
                   const host = document.querySelector('#__aihawk_controls');
                   const box = host.getBoundingClientRect();
-                  return getComputedStyle(host).position === 'fixed' && box.bottom <= innerHeight && box.right <= innerWidth;
+                  return getComputedStyle(host).position === 'fixed' && box.top === 16 && box.left === 16
+                    && box.bottom <= innerHeight && box.right <= innerWidth;
                 })()"""
                 assert await call("browser_evaluate", expression=layout) == "true"
                 await call("browser_click", selector="#name")
@@ -329,6 +332,26 @@ def test_rippling_apply_is_revealed_without_sending_the_form(site: str, tmp_path
                     result = await session.call_tool("browser_evaluate", {"expression": RIPPLING_APPLY})
                     assert not result.isError, tool_text(result)
                     assert json.loads(tool_text(result)) == expected
+
+                opened = await session.call_tool("browser_navigate", {"url": f"{site}rippling-sticky"})
+                assert not opened.isError, tool_text(opened)
+                button_reachable = """(() => {
+                  const button = document.querySelector('button[data-testid="Apply"]');
+                  const box = button.getBoundingClientRect();
+                  const status = document.querySelector('#__aihawk_controls')?.shadowRoot.querySelector('#status').getBoundingClientRect();
+                  if (status && (status.left !== 16 || status.bottom > box.top)) return false;
+                  return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+                })()"""
+                before = await session.call_tool("browser_evaluate", {"expression": button_reachable})
+                assert not before.isError and tool_text(before) == "true", tool_text(before)
+                mounted = await session.call_tool("browser_evaluate", {"expression": MOUNT_TOOLBAR})
+                assert not mounted.isError, tool_text(mounted)
+                toast = await session.call_tool("browser_evaluate", {"expression": "window.__aihawk.say('Review the application', 'busy')"})
+                assert not toast.isError, tool_text(toast)
+                after = await session.call_tool("browser_evaluate", {"expression": button_reachable})
+                assert not after.isError and tool_text(after) == "true", tool_text(after)
+                # This form has a final Apply button but no detected fields. Looking for a form must never submit it.
+                assert await open_form(session, wait_s=0.01) == []
             finally:
                 await session.call_tool("browser_close", {})
 

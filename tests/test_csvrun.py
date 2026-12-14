@@ -7,7 +7,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from aihawk import apply as apply_module
+from aihawk import csvrun
 from aihawk.apply import Outcome
 from aihawk.csvrun import Ready, Runner, browser_slots
 from aihawk.database import Job
@@ -100,6 +103,24 @@ def test_automatic_mode_reports_when_one_site_limits_concurrency(tmp_path: Path)
     asyncio.run(made.apply_all(list(enumerate(jobs, 1)), parallel=2))
     assert any("This queue can use up to 1 window." in line for line in report.lines)
     assert all(status == "submitted" for status in session.store.status.values())
+
+
+def test_automatic_run_keeps_its_jobs_when_a_second_browser_profile_cannot_be_copied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    jobs = [job("first"), job("second")]
+    session = Session(jobs, tmp_path, {})
+    made, report = runner(tmp_path, jobs, session)
+
+    def copy_profile(source: Path, slot: int) -> Path:
+        if slot:
+            raise OSError("profile was busy")
+        return source
+
+    monkeypatch.setattr(csvrun, "slot_profile", copy_profile)
+    asyncio.run(made.apply_all(list(enumerate(jobs, 1)), parallel=2))
+    assert all(status == "submitted" for status in session.store.status.values())
+    assert any("Window 2: could not prepare the browser profile" in line for line in report.lines)
 
 
 def test_one_job_is_cancelled_while_the_others_go_on(tmp_path: Path) -> None:

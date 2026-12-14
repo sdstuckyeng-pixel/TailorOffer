@@ -127,7 +127,7 @@ class FakeForm:
                 return self.answer([{"id": "city1", "label": "New York, New York, United States"}] if self.typed_in_list else [])
             if expression.startswith(quickfill.STILL_EMPTY):
                 ids = json.loads(expression[len(quickfill.STILL_EMPTY) + 1 : -1])
-                return self.answer([each for each in ids if each == "q9"])  # the one the model left
+                return self.answer([each for each in ids if each in ("q0", "q9")])
             return self.answer(None)
         self.calls.append((name, arguments))
         if name == "browser_type" and arguments["selector"] == '[data-aihawk="q5"]':
@@ -246,6 +246,55 @@ FORM_SIMPLE = [
 ]
 
 
+def test_the_apply_link_is_retried_if_the_first_click_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    class DelayedForm(FakeForm):
+        tries = 0
+
+        async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
+            if name == "browser_evaluate" and (arguments or {}).get("expression") == quickfill.OPENERS:
+                return self.answer({"apply": "open"})
+            if name == "browser_click":
+                self.tries += 1
+                if self.tries == 1:
+                    return self.answer("Click timed out", error=True)
+                self.fields = FORM_SIMPLE
+                return self.answer("ok")
+            return await super().call_tool(name, arguments)
+
+    monkeypatch.setattr(quickfill, "FORM_POLL_S", 0.01)
+    monkeypatch.setattr(quickfill, "SETTLE_S", 0.01)
+    page = DelayedForm([])
+    fields = asyncio.run(quickfill.open_form(page, wait_s=0.1))
+    assert page.tries == 2 and len(fields) == 3
+
+
+def test_follow_up_fields_are_filled_and_missing_fields_are_reported_after_the_form_changes(tmp_path: Path) -> None:
+    class ConditionalForm(FakeForm):
+        async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
+            selector = (arguments or {}).get("selector")
+            if name == "browser_click" and selector == '[data-aihawk="r2"]':
+                self.fields.append({**FORM_SIMPLE[2], "id": "q6"})
+            if name == "browser_type" and selector == '[data-aihawk="q6"]':
+                self.fields.append(FORM[9])
+            return await super().call_tool(name, arguments)
+
+    browser = ConditionalForm([*FORM_SIMPLE[:2], FORM[3]])
+    asked: list[str] = []
+
+    async def model(_system: str, user: str, *_: Any) -> dict[str, Any]:
+        asked.append(user)
+        return {"answers": [{"id": "q9", "action": "leave", "value": "only the candidate knows", "options": []}]}
+
+    done = asyncio.run(fill_page(
+        browser, facts=facts_from(ANSWERS, RESUME), learned={}, learned_folder=tmp_path, company="Acme", brief="",
+        structured=model, attach=None,
+    ))
+    assert done.by_rule == 4
+    assert ("browser_type", {"selector": '[data-aihawk="q6"]', "text": "+1 555 0100"}) in browser.calls
+    assert len(asked) == 1 and '"q9"' in asked[0] and '"q6"' not in asked[0]
+    assert done.missing == ["Reference's name"]
+
+
 @pytest.mark.parametrize("redrawn_at", [2, 3])  # while the form is first read; after it was taken as drawn
 def test_a_form_drawn_again_after_it_is_read_is_read_again_not_acted_on_by_old_marks(tmp_path: Path, redrawn_at: int) -> None:
     browser = RedrawnForm(list(FORM_SIMPLE), redrawn_at)
@@ -264,7 +313,8 @@ def test_a_form_drawn_again_after_it_is_read_is_read_again_not_acted_on_by_old_m
 
 
 def test_a_resume_upload_that_did_not_take_is_tried_again_on_the_form_read_afresh(tmp_path: Path) -> None:
-    browser = FakeForm([{"id": "q0", "kind": "file", "label": "Resume/CV", "name": "resume"}, *FORM_SIMPLE])
+    fields = [{"id": "q0", "kind": "file", "label": "Resume/CV", "name": "resume", "required": True}, *FORM_SIMPLE]
+    browser = FakeForm(fields)
     tries: list[str] = []
 
     async def attach(input_id: str) -> bool:
@@ -278,9 +328,9 @@ def test_a_resume_upload_that_did_not_take_is_tried_again_on_the_form_read_afres
         browser, facts=facts_from(ANSWERS, RESUME), learned={}, learned_folder=tmp_path, company="Acme", brief="", structured=no_model,
         attach=attach,
     ))  # fmt: skip
-    assert tries == ["q0", "q0"] and done.resume
+    assert tries == ["q0", "q0"] and done.resume and not done.missing
 
-    never = FakeForm([{"id": "q0", "kind": "file", "label": "Resume/CV", "name": "resume"}, *FORM_SIMPLE])
+    never = FakeForm(fields)
     tries.clear()
 
     async def refused(input_id: str) -> bool:
@@ -292,6 +342,7 @@ def test_a_resume_upload_that_did_not_take_is_tried_again_on_the_form_read_afres
         attach=refused,
     ))  # fmt: skip
     assert len(tries) == quickfill.UPLOAD_TRIES and not done.resume and done.by_rule == 3  # the rest is filled all the same
+    assert done.missing == ["Resume/CV"]
 
 
 def test_a_box_whose_only_label_is_its_hint_is_known_by_the_question_around_it() -> None:

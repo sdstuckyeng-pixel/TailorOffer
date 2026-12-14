@@ -508,9 +508,9 @@ def test_a_new_profile_picks_a_pdf_from_resume_and_its_jobs_are_not_tailored(app
     assert "sent as it is (a PDF, not tailored): Alex Lee (Backend).pdf" in said(app)
 
 
-@pytest.mark.parametrize("key", ["b", "o"])  # o on jobs b can fill does what b does: several windows, filled at once
+@pytest.mark.parametrize(("key", "startup_failure"), [("b", ""), ("o", ""), ("b", "once"), ("b", "always")])
 def test_b_fills_the_one_page_forms_in_several_windows_and_each_takes_the_next_once_sent(
-    app: CsvApp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str,
+    app: CsvApp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str, startup_failure: str,
 ) -> None:
     from aihawk.csvrun import Ready
     from aihawk.quickfill import Filled
@@ -522,6 +522,7 @@ def test_b_fills_the_one_page_forms_in_several_windows_and_each_takes_the_next_o
     rows = "".join(f"{name},Engineer,{url}\n" for name, url in links.items())
     (tmp_path / "jobs" / "mine.csv").write_text("company,title,link\n" + rows, encoding="utf-8")
     windows: list[Any] = []
+    attempts: list[str] = []
 
     class Window:
         def __init__(self, session: Any, root: Path, say: Any, applied: Any, advance: Any, profile: Path | None = None) -> None:
@@ -531,6 +532,11 @@ def test_b_fills_the_one_page_forms_in_several_windows_and_each_takes_the_next_o
             windows.append(self)
 
         async def show(self, number: int, job: Job, pdf: Any, text: str) -> None:
+            attempts.append(job.company)
+            if startup_failure == "always" and job.company in ("acme", "globex"):
+                raise RuntimeError("Firefox did not open")
+            if startup_failure == "once" and job.company == "acme" and attempts.count("acme") == 1:
+                raise RuntimeError("Firefox did not open")
             self.current = (number, job)
             self.is_open = True
             self.shown.append(job.company)
@@ -576,11 +582,15 @@ def test_b_fills_the_one_page_forms_in_several_windows_and_each_takes_the_next_o
             assert not app.batching
 
     asyncio.run(scenario())
-    windows = [window for window in windows if window.shown]  # the app's own (o) window is never opened
+    windows = [window for window in windows if window.profile in {tmp_path / "slot0", tmp_path / "slot1"}]
     assert len(windows) == 2 and {window.profile for window in windows} == {tmp_path / "slot0", tmp_path / "slot1"}
-    assert sorted(name for window in windows for name in window.shown) == ["acme", "globex", "hooli"]  # Workday is not one page
+    expected = ["hooli"] if startup_failure == "always" else ["acme", "globex", "hooli"]
+    assert sorted(name for window in windows for name in window.shown) == expected  # Workday is not one page
+    assert attempts.count("acme") == (2 if startup_failure else 1)
     statuses = {app.jobs[number - 1].company: status for number, status in app.statuses.items()}
-    assert statuses["acme"].startswith("✓ Sent") and statuses["hooli"].startswith("✓ Sent") and statuses["globex"] == "Skipped"
+    assert statuses["acme"].startswith("✗ The form could not be filled" if startup_failure == "always" else "✓ Sent")
+    assert statuses["globex"] == ("✗ The form could not be filled" if startup_failure == "always" else "Skipped")
+    assert statuses["hooli"].startswith("✓ Sent")
     assert "Left out, on workday (needs an account or several pages: o or a): #3" in said(app)
 
 

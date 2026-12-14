@@ -166,7 +166,11 @@ def slot_profile(source: Path, slot: int, fresh: bool = True) -> Path:
         return copy
     shutil.rmtree(copy, ignore_errors=True)
     if source.is_dir():
-        shutil.copytree(source, copy, ignore=shutil.ignore_patterns(*NOT_COPIED), dirs_exist_ok=True)
+        try:
+            shutil.copytree(source, copy, ignore=shutil.ignore_patterns(*NOT_COPIED), dirs_exist_ok=True)
+        except OSError:
+            shutil.rmtree(copy, ignore_errors=True)
+            raise
     else:
         copy.mkdir(parents=True)
     return copy
@@ -429,7 +433,15 @@ class Runner:
         busy_sites: set[str] = set()
         picking = asyncio.Lock()
         # Copied in threads, all at once: a copy is some 200 MB, and on the loop it froze everything while it was made.
-        profiles = await asyncio.gather(*(asyncio.to_thread(slot_profile, self.session.config.browser_profile, slot) for slot in range(parallel)))
+        copies = await asyncio.gather(
+            *(asyncio.to_thread(slot_profile, self.session.config.browser_profile, slot) for slot in range(parallel)), return_exceptions=True,
+        )
+        profiles: list[Path] = []
+        for slot, copy in enumerate(copies, 1):
+            if isinstance(copy, BaseException):
+                self.report.line(None, f"Window {slot}: could not prepare the browser profile ({copy}).")
+            else:
+                profiles.append(copy)
 
         async def next_job() -> tuple[int, Job] | None:
             """The first waiting job whose site has no form open; None when none is left. Waits while every one left is on a
@@ -447,11 +459,11 @@ class Runner:
         async def one(number: int, job: Job, profile: Path) -> None:
             await self.apply_one(number, job, await ready[number], profile)
 
-        async def worker(slot: int) -> None:
+        async def worker(profile: Path) -> None:
             while (picked := await next_job()) is not None:
                 number, job = picked
                 # Its own task, so that this one job can be cancelled (cancel) while the others go on.
-                task = self.tasks[number] = asyncio.ensure_future(one(number, job, profiles[slot]))
+                task = self.tasks[number] = asyncio.ensure_future(one(number, job, profile))
                 try:
                     await task
                 except asyncio.CancelledError:
@@ -463,7 +475,7 @@ class Runner:
                     busy_sites.discard(site_of(job.url))
 
         try:
-            await asyncio.gather(*(worker(slot) for slot in range(parallel)))
+            await asyncio.gather(*(worker(profile) for profile in profiles))
         finally:
             for number, future in ready.items():
                 if not future.done():
@@ -472,8 +484,9 @@ class Runner:
             for number, _ in waiting:
                 self.report.state(number, "Stopped")
             # The slots' copies of the profile (about 200 MB each) are made again at the next run: they go now, not to fill the disk.
-            for copy in profiles[1:]:
-                shutil.rmtree(copy, ignore_errors=True)
+            for copy in profiles:
+                if copy != self.session.config.browser_profile:
+                    shutil.rmtree(copy, ignore_errors=True)
 
     def cancel(self, number: int) -> str:
         """Cancel one job of this run: taken out of the line when it waits, stopped when it is being filled. One whose send is

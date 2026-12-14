@@ -874,7 +874,6 @@ class CsvApp(App[None]):
     def action_stop(self) -> None:
         if self.batching and not self.batch_stop:
             self.batch_stop = True
-            self.batch_queue.clear()
             self.say("Stopping the batch: no new form is opened; the windows close once their forms are sent or skipped (Alt+N).")
             if self.runner is None and not self.scraping:
                 return
@@ -1260,7 +1259,9 @@ class CsvApp(App[None]):
         finally:
             self.batching = False
             for number in self.batch_queue:
-                self.state(number, "")
+                self.state(number, "Stopped" if self.batch_stop else "Not opened")
+            if self.batch_queue and not self.batch_stop:
+                self.say(f"{len(self.batch_queue)} forms stayed in the queue after the browser windows closed. Select those jobs to try them again.")
             self.batch_queue = []
             self.refresh_bindings()
             self.say("The batch is done.")
@@ -1282,7 +1283,11 @@ class CsvApp(App[None]):
 
         # A copy of the browser profile (some 200 MB) for each window after the first, made in a thread: on the screen's own
         # loop the copies froze the app and the windows opened one after another.
-        profile = await asyncio.to_thread(slot_profile, self.session.config.browser_profile, slot, False)
+        try:
+            profile = await asyncio.to_thread(slot_profile, self.session.config.browser_profile, slot, False)
+        except OSError as error:
+            self.say(f"Window {slot + 1}: could not prepare the browser profile ({error}). Other windows can still take the queued jobs.")
+            return
         pilot = Copilot(self.session, self.project / "tailored", self.say, applied, skip, profile=profile)
         pilot.contact = self.contact
         try:
@@ -1297,6 +1302,9 @@ class CsvApp(App[None]):
 
                     self.say(f"[{number}] Tailoring failed ({error}): the original resume is used.")
                     ready = Ready(skip="tailoring failed")
+                if self.batch_stop:
+                    self.state(number, "Stopped")
+                    return
                 if ready.skip == "closed":
                     self.session.store.set_status(job.id, "blocked", "The posting is closed.", "closed")
                     self.state(number, "✗ Closed")
@@ -1307,19 +1315,30 @@ class CsvApp(App[None]):
                     self.window_of = {n: place for n, place in self.window_of.items() if place[0] != slot}
                     self.window_of[number] = (slot, profile)
                     self.say(f"[{number}] Window {slot + 1}: opening {job.company}…")
-                    await pilot.show(number, job, ready.file or self.resume_pdf(), ready.text or self.resume_text())
+                    resume_file, resume_text = ready.file or self.resume_pdf(), ready.text or self.resume_text()
+                    try:
+                        await pilot.show(number, job, resume_file, resume_text)
+                    except Exception as error:
+                        if self.batch_stop:
+                            raise
+                        self.say(f"[{number}] The page could not open ({error}). Retrying in a fresh browser window.")
+                        await pilot.close()
+                        await pilot.show(number, job, resume_file, resume_text)
                     self.say(f"[{number}] Window {slot + 1}: the page is open, filling.")
                     self.state(number, f"Filling (window {slot + 1})…")
                     filled = await pilot.quick_fill(go_to_form=True)
                 except Exception as error:  # noqa: BLE001  Said on its row; the window goes on with the next job.
                     self.say(f"[{number}] {error}")
                     self.state(number, "✗ The form could not be filled")
-                    if not pilot.is_open:
-                        return
+                    await pilot.close()
                     continue
                 empty = f" · {len(filled.missing)} empty" if filled.missing else ""
                 resume = "" if filled.resume else " · no resume"
-                review = "Check Apply" if filled.submit_issue else "Check & Submit"
+                review = "Check & Submit"
+                if filled.submit_issue:
+                    review = "Check Apply"
+                elif filled.incomplete:
+                    review = "Check form"
                 self.state(number, f"{review} (window {slot + 1}){empty}{resume}")
                 # The window waits for the job's end: sent or skipped in the window, the window closed, or the job marked on
                 # the AIHawk screen (s sent, z closed): a job marked there kept its window waiting, and the batch never ended.
@@ -1327,7 +1346,8 @@ class CsvApp(App[None]):
                     with suppress(TimeoutError):
                         await asyncio.wait_for(finished.wait(), 1.0)
                 if not pilot.is_open:
-                    self.state(number, "")
+                    if not self.statuses.get(number, "").startswith(("✓", "✗")):
+                        self.state(number, "Window closed before confirmation")
                     return
                 if "skipped" in how and not self.statuses.get(number, "").startswith("✓"):
                     self.state(number, "Skipped")

@@ -47,16 +47,15 @@ _TOOLBAR = r"""((drain) => {
     const root = host.attachShadow({mode: 'open'});
     const style = new CSSStyleSheet();
     style.replaceSync(`
-      :host { all: initial; position: fixed; right: 16px; bottom: 16px; z-index: 2147483647;
-        max-width: calc(100vw - 32px); font: 13px/1.4 system-ui, sans-serif; color: white; }
+      :host { all: initial; position: fixed; top: 16px; left: 16px; z-index: 2147483647;
+        max-width: calc(100vw - 32px); font: 13px/1.4 system-ui, sans-serif; color: white; pointer-events: none; }
       #tools { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px; background: #172331;
         border: 1px solid #56667a; border-radius: 9px; box-shadow: 0 4px 16px #0005; }
       button { min-height: 34px; padding: 5px 10px; font: inherit; color: inherit; background: #29405a;
-        border: 1px solid #637d9a; border-radius: 5px; cursor: pointer; }
+        border: 1px solid #637d9a; border-radius: 5px; cursor: pointer; pointer-events: auto; }
       button:hover { background: #365777; }
       button:focus-visible { outline: 2px solid #b9e4ff; outline-offset: 2px; }
-      #status { max-width: 330px; padding: 8px 12px; margin-bottom: 6px; border-radius: 6px;
-        overflow-wrap: anywhere; pointer-events: none; }
+      #status { max-width: 330px; padding: 8px 12px; margin-top: 6px; border-radius: 6px; overflow-wrap: anywhere; }
     `);
     root.adoptedStyleSheets = [style];
     const status = document.createElement('div');
@@ -67,7 +66,8 @@ _TOOLBAR = r"""((drain) => {
     toolbar.id = 'tools';
     toolbar.setAttribute('role', 'group');
     toolbar.setAttribute('aria-label', 'AIHawk application controls');
-    root.append(status, toolbar);
+    // The site's Apply and Submit buttons can be fixed to the bottom edge of the viewport.
+    root.append(toolbar, status);
     document.documentElement.appendChild(host);
 
     const fieldSelector = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]), select, textarea,'
@@ -617,7 +617,7 @@ class Copilot:
             await self._toast("This page is filled: check it, then go on yourself.")
 
     async def quick_fill(self, go_to_form: bool = False) -> Filled:
-        """The open form filled the fast way (quickfill): the resume, the fixed answers, the model once for the rest. Not sent.
+        """The open form filled the fast way (quickfill): the resume, fixed answers and the model. The person sends it.
         `go_to_form`: a posting whose form is at its own address (Lever's /apply, Ashby's /application) is taken there first."""
         assert self.current is not None
         number, job, pdf, resume_text = self.current
@@ -667,8 +667,9 @@ class Copilot:
         self.say(f"[{number}] {summary}")
         if done.submit_issue:
             self.say(f"[{number}] {done.submit_issue}")
-        toast = done.submit_issue or f"{summary}. Check it, then press the form's own Submit."
-        await self._toast(toast, "bad" if done.missing or not done.resume or done.submit_issue else "ok")
+        guidance = "Review the unfinished items." if done.incomplete else "Check it, then press the form's own Submit."
+        toast = done.submit_issue or f"{summary}. {guidance}"
+        await self._toast(toast, "bad" if done.incomplete or done.submit_issue else "ok")
         return done
 
     async def _agent(self, task: str, scope: str = "", tools: list[dict[str, Any]] | None = None) -> Any:
