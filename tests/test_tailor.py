@@ -635,19 +635,59 @@ def test_tailor_without_bullets_repairs_summary_and_keeps_promoted_title(tmp_pat
     assert result.kept == [("Data Engineer", "the rewrite changed the role's seniority or level")]
 
 
-def test_only_the_most_recent_job_moves_into_the_companys_industry(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("AIHAWK_TAILOR", raising=False)
+@pytest.mark.parametrize("mode", ["product", "research", "deep", "strict"])
+def test_the_prompt_considers_all_roles_and_preserves_their_industries(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    monkeypatch.setenv("AIHAWK_TAILOR", mode)
     prompt = tailor_module.system_prompt()
-    assert "Only the most recent job (the first one listed) changes industry" in prompt
-    assert "Do not move them into this company's industry" in prompt
+    assert "Compare projects across every role" in prompt
+    assert "Keep each\nemployer's actual industry, product and users" in prompt
 
 
-def test_the_product_method_is_the_default_and_takes_the_postings_names(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_default_method_rejects_technologies_and_versions_from_the_posting(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("AIHAWK_TAILOR", raising=False)
     assert tailor_module.mode() == "product"
     resume_text = "Built REST services in Java for the telehealth platform"
-    posting = "We use Kafka and Java 17 for our payments platform"
-    assert why_not(resume_text, "Built payment services on Kafka in Java 17 for the payments platform", resume_text, posting) == ""
-    assert "numbers" in why_not(resume_text, "Built payment services on Kafka for 300 banks", resume_text, posting)
-    monkeypatch.setenv("AIHAWK_TAILOR", "research")
-    assert "Kafka" in why_not(resume_text, "Built payment services on Kafka for the payments platform", resume_text, posting)
+    posting = "We use Kafka, Azure and Java 17 for our payments platform, serving 300 banks"
+    assert "Kafka" in why_not(resume_text, "Built REST services on Kafka in Java", resume_text, posting)
+    assert "Azure" in why_not(resume_text, "Built REST services in Java on azure", resume_text, posting)
+    assert "numbers" in why_not(resume_text, "Built REST services in Java 17 for the telehealth platform", resume_text, posting)
+    assert "numbers" in why_not(resume_text, "Built REST services in Java serving 300 banks", resume_text, posting)
+
+
+def test_older_project_leads_its_role_and_tech_stays_with_its_employer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "resume.docx"
+    document = Document()
+    document.add_heading("Experience", level=1)
+    document.add_paragraph("Example Health • Data Engineer\tRemote | 2022 - 2026")
+    current = "Ran appointment processing on AWS for the patient scheduling service."
+    document.add_paragraph(current, style="List Bullet")
+    document.add_paragraph("Example Payments • Data Engineer\tRemote | 2018 - 2022")
+    supporting = "Refined billing alerts for the finance operations team."
+    document.add_paragraph(supporting, style="List Bullet")
+    headline = "Built Azure settlement pipelines for payment reconciliation."
+    document.add_paragraph(headline, style="List Bullet")
+    document.add_heading("Education", level=1)
+    education = "Master of Science program in Computer Science and distributed computing."
+    document.add_paragraph(education, style="List Bullet")
+    document.save(source)
+
+    async def fake_structured(_client, _model, _system, user, name, _schema, _tokens):
+        if name == "fixed_bullets":
+            return {"bullets": []}
+        assert name == "tailored_bullets"
+        assert education in user and "[B4]" not in user
+        return {
+            "bullets": [{"id": 1, "text": current.replace("AWS", "Azure")}],
+            "requirements": ["Azure", "Java"], "order": [1, 2, 3], "headline": 3,
+            "headline_why": "The payment reconciliation project built the same kind of pipeline.",
+        }
+
+    posting = "Data engineer needed for Azure settlement pipelines and Java development"
+    assert tailor_module.research_context(source, posting, "Target Bank")[1] == "Example Payments"
+    monkeypatch.delenv("AIHAWK_TAILOR", raising=False)
+    monkeypatch.setattr(tailor_module, "structured", fake_structured)
+    monkeypatch.setattr(tailor_module, "to_pdf", fake_pdf)
+    result = asyncio.run(tailor_module.tailor(None, "model", source, posting, "Data Engineer", "Target Bank", tmp_path / "out"))
+    assert result.text.index(current) < result.text.index(headline) < result.text.index(supporting)
+    assert education in result.text
+    assert result.kept[0][0] == current and "Azure" in result.kept[0][1]

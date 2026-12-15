@@ -49,7 +49,7 @@ from aihawk.describe import describe
 from aihawk.liveness import posting_is_closed
 from aihawk.llm import ACCOUNT_CAUSES, SPEND, explain, for_job, refused
 from aihawk.store import SUBMITTED
-from aihawk.tailor import NO_DESCRIPTION, Tailored, find_resume, match_score, pdf_maker, plain_text, tailor, write_changes
+from aihawk.tailor import NO_DESCRIPTION, Tailored, find_resume, match_score, pdf_maker, plain_text, research_context, tailor, write_changes
 from aihawk.tailor import mode as tailor_mode
 
 MAILBOXES = ("gmail", "outlook")
@@ -284,12 +284,16 @@ class Runner:
         return Ready(pdf, pdf_text(pdf))
 
     async def research(self, job: Job, description: str) -> dict[str, Any]:
-        """Step 1 of the research method: the company looked up on the web (kept per company). Empty when not needed or not found."""
+        """Research the target team's public projects and a relevant previous employer when identifiable."""
         if not description or tailor_mode() not in ("research", "product"):
             return {}
         self.report.state(self.number_of(job), "Researching the company…")
         try:
-            return await company_research(self.session.client, self.session.config.model, job.company, description, self.session.config.data_dir / "companies")
+            technologies, prior_employer = await asyncio.to_thread(research_context, self.resume, description, job.company)
+            return await company_research(
+                self.session.client, self.session.config.model, job.company, description, self.session.config.data_dir / "companies",
+                title=job.title, technologies=technologies, prior_employer=prior_employer, posting_url=job.url,
+            )
         except Exception:  # noqa: BLE001  The tailoring goes on from the posting alone.
             return {}
 
