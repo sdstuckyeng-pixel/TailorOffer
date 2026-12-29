@@ -291,7 +291,7 @@ class Runner:
         try:
             technologies, employers = await asyncio.to_thread(research_context, self.resume, description)
             return await company_research(
-                self.session.client, self.session.config.model, job.company, description, self.session.config.data_dir / "companies",
+                self.session.client, self.session.config.research_model, job.company, description, self.session.config.data_dir / "companies",
                 title=job.title, technologies=technologies, employers=employers, posting_url=job.url,
             )
         except Exception:  # noqa: BLE001  The tailoring goes on from the posting alone.

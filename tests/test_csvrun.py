@@ -200,12 +200,43 @@ def test_tailoring_falls_back_to_the_main_model_when_the_tailoring_model_fails(t
     assert "tailoring with deepseek" in report.lines[0]
 
 
-def test_the_tailoring_model_is_read_from_the_settings(tmp_path: Path) -> None:
-    from aihawk.config import DEFAULT_TAILOR_MODEL, load_config
+def test_research_and_tailoring_model_overrides_are_read_from_settings(tmp_path: Path) -> None:
+    from aihawk.config import load_config
 
-    assert load_config(tmp_path).tailor_model == DEFAULT_TAILOR_MODEL
-    (tmp_path / "aihawk.yaml").write_text("tailor_model: openai/gpt-6-luna\n", encoding="utf-8")
-    assert load_config(tmp_path).tailor_model == "openai/gpt-6-luna"
+    (tmp_path / "aihawk.yaml").write_text("research_model: custom/research\ntailor_model: custom/tailor\n", encoding="utf-8")
+    config = load_config(tmp_path)
+    assert config.research_model == "custom/research"
+    assert config.tailor_model == "custom/tailor"
+
+
+def test_research_and_tailoring_use_separate_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from aihawk.config import load_config
+
+    (tmp_path / "aihawk.yaml").write_text("model: custom/forms\n", encoding="utf-8")
+    session = Session([job("acme")], tmp_path, {})
+    session.config = load_config(tmp_path)
+    session.client = None  # type: ignore[attr-defined]
+    listing = job("acme")
+    made, _ = runner(tmp_path, [listing], session)
+    researched = {"industry": "Payments"}
+    tailored = object()
+
+    async def research(_client, model, *_args, **_kwargs):
+        assert model == "deepseek/deepseek-v4.1-flash"
+        return researched
+
+    async def tailor(_client, model, *_args):
+        assert model == "anthropic/claude-sonnet-5.6"
+        assert _args[-1] is researched
+        return tailored
+
+    monkeypatch.setenv("AIHAWK_TAILOR", "product")
+    monkeypatch.setattr(csvrun, "company_research", research)
+    monkeypatch.setattr(csvrun, "tailor", tailor)
+    found = asyncio.run(made.research(listing, "Build a payments platform"))
+    assert found is researched
+    assert asyncio.run(made.tailor_with_fallback(1, listing, "Build a payments platform", tmp_path, found)) is tailored
+    assert session.config.model == "custom/forms"
 
 
 def tailored_folder(tmp_path: Path, name: str) -> Path:

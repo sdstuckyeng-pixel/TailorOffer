@@ -21,9 +21,10 @@ DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash"
 # For the plan and the other short calls of a search. deepseek-v4.1-flash did not keep the plan's nested schema, and
 # z-ai/glm-5.3-flash was too slow for a search.
 DEFAULT_QUICK_MODEL = "google/gemini-3.5-flash"
-# Rewrites the resume's bullets for each job. The main model by default since 2026-11-24, for cost; anthropic/claude-sonnet-5.5
-# wrote the most natural bullets in a test, at a much higher price. When it fails, the tailoring is done with model.
-DEFAULT_TAILOR_MODEL = DEFAULT_MODEL
+# Summarizes public sources for the target company and employers in the original resume.
+DEFAULT_RESEARCH_MODEL = "deepseek/deepseek-v4.1-flash"
+# Rewrites the resume for each job, including Skills and repairs. The main model is the fallback.
+DEFAULT_TAILOR_MODEL = "anthropic/claude-sonnet-5.6"
 # Answers, for each posting, whether it is in line with the candidate, and how sure it is: that is the posting's score.
 DEFAULT_DECISION_MODEL = "typesafe/jev-1.14"
 # The Hugging Face dataset the pipeline publishes to. It was GitHub's releases until 2026-11-08: see pipeline/publish.py.
@@ -99,6 +100,7 @@ class Config:
     decision_model: str = DEFAULT_DECISION_MODEL
     tailor_model: str = DEFAULT_TAILOR_MODEL
     filters: Filters = field(default_factory=Filters)
+    research_model: str = DEFAULT_RESEARCH_MODEL
 
     @property
     def cv(self) -> Path:
@@ -259,6 +261,7 @@ def load_config(workspace: Path) -> Config:
         quick_model=str(raw.get("quick_model") or DEFAULT_QUICK_MODEL),
         decision_model=str(raw.get("decision_model") or DEFAULT_DECISION_MODEL),
         tailor_model=str(raw.get("tailor_model") or DEFAULT_TAILOR_MODEL),
+        research_model=str(raw.get("research_model") or DEFAULT_RESEARCH_MODEL),
         filters=Filters(
             _words(filters.get("include"), "filters.include"),
             _words(filters.get("exclude"), "filters.exclude"),
