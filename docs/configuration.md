@@ -16,6 +16,12 @@ AIHawk counts the tokens of every model call and prices them with the gateway's 
 
 A site that needs a candidate account, such as Workday, gets one made with your email and the `account_password` from your answers. Which sites have one is kept in the `accounts` table of `data/jobs.db`, by host, so the next form on that site signs in instead of registering again. Nothing asks you to sign in by hand.
 
+## Jobright profile keywords
+
+Press `j` in the CSV dashboard to create a Jobright profile. For an existing profile, highlight it and press `e`, then choose **Required job keywords**. Enter one requirement per comma and use `OR` for alternatives. `Python, ("Ruby on Rails" OR "Rails")` requires `Python` and either Rails phrase. Matching ignores case and checks the job description text. Leave the field blank to allow any description.
+
+Jobs that miss a requirement stay in the Jobright feed. A filtered saved list shows jobs with matching description text on file. Older Jobright runs with only a combined summary are omitted while the filter is active.
+
 ## Your answers
 
 What the forms are told about you beyond the CV (email, phone, location, links, and anything you add) lives in the `answers` table of `data/jobs.db`, the SQLite file in the AIHawk folder. Press `e`, then "Your answers", to see, change or add them; an answer you gave is kept when a new resume is read. `email` and `mail_provider` (gmail or outlook) are the mailbox AIHawk opens for you to sign in to, asked at the start, after the resume, once each time AIHawk opens until a mailbox is connected, and again from "Your mail" in Settings; a site's code can only be read from a mailbox you are signed in to. AIHawk makes an `account_password` the first time it starts and keeps it there: the one password it uses on job sites that need an account, such as Workday, so you can sign in to those sites yourself. It is kept sealed, encrypted with a key in `data/secret.key`, and shown plain under "Your answers". The `answers.yaml` of earlier versions is read once, brought into the table and renamed `answers.yaml.imported`.
@@ -29,7 +35,7 @@ What the forms are told about you beyond the CV (email, phone, location, links, 
 | `quick_model` | `google/gemini-3.5-flash` | Writes the search plan from your CV, and the other short calls of a search. |
 | `decision_model` | `typesafe/jev-1.14` | Jev, which answers for each posting whether it is in line with you; how sure it is makes the score, from 1 to 5. |
 | `research_model` | `deepseek/deepseek-v4.1-flash` | Summarizes public sources about the target company and the employers and projects in the base resume. |
-| `tailor_model` | `anthropic/claude-sonnet-5.6` | Rewrites the resume, including Skills and any repairs, for each job in aihawk-csv. On eligible errors, the app retries tailoring with `model`. |
+| `tailor_model` | `deepseek/deepseek-v4.1-flash` | Rewrites the resume, including Skills and any repairs, for each job in aihawk-csv. If the models differ, the app retries with `model` on eligible errors. |
 | `filters.include` | empty | Title words to search for. With no `plan`, each word is one title. AIHawk asks for a resume until there is a CV and at least one of these. Reading a resume writes this and `plan`, and the Settings screen does not offer them: a different search comes from a different resume. |
 | `filters.exclude` | empty | Whole words: a posting whose title has one of them is left out. |
 | `filters.locations` | empty | Places a posting's location must name, as whole words. |

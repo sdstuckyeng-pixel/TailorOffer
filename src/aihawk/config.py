@@ -24,7 +24,7 @@ DEFAULT_QUICK_MODEL = "google/gemini-3.5-flash"
 # Summarizes public sources for the target company and employers in the original resume.
 DEFAULT_RESEARCH_MODEL = "deepseek/deepseek-v4.1-flash"
 # Rewrites the resume for each job, including Skills and repairs. The main model is the fallback.
-DEFAULT_TAILOR_MODEL = "anthropic/claude-sonnet-5.6"
+DEFAULT_TAILOR_MODEL = DEFAULT_MODEL
 # Answers, for each posting, whether it is in line with the candidate, and how sure it is: that is the posting's score.
 DEFAULT_DECISION_MODEL = "typesafe/jev-1.14"
 # The Hugging Face dataset the pipeline publishes to. It was GitHub's releases until 2026-11-08: see pipeline/publish.py.

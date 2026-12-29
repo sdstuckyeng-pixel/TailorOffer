@@ -640,7 +640,7 @@ def test_the_prompt_considers_all_roles_and_preserves_their_industries(monkeypat
     monkeypatch.setenv("AIHAWK_TAILOR", mode)
     prompt = tailor_module.system_prompt()
     assert "Compare projects across every role" in prompt
-    assert "Keep each\nemployer's actual industry, product and users" in prompt
+    assert "Keep each employer's actual industry, product and users" in " ".join(prompt.split())
     assert "Make the action unmistakable" in prompt
     assert "follow it immediately with what the candidate actually did" in prompt
     assert "can carry a bullet without a metric" in prompt
@@ -737,6 +737,100 @@ def test_tailor_rewrites_italic_project_headings_and_moves_whole_blocks(tmp_path
     assert paragraphs[6].text == "Accelerator Platform - KVM Virtualization" and paragraphs[6].runs[0].italic
     assert [p.text for p in paragraphs[7:]] == [virtualization, "Storage Services - Backup Automation", backup]
     assert result.projects_moved == 1 and len(result.projects) == 1 and len(result.kept) == 1
+
+
+@pytest.mark.parametrize("layout", ["body", "header", "combined"])
+def test_tailor_updates_a_kernel_resume_headline_summary_and_role_stacks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: str) -> None:
+    source = tmp_path / "resume.docx"
+    document = Document()
+    top = document.sections[0].header if layout == "header" else document
+    name = top.add_paragraph("Example Candidate")
+    title = name if layout == "combined" else top.add_paragraph()
+    if layout == "combined":
+        name.add_run().add_break()
+    title.add_run("Staff Software Engineer | Linux Kernel Memory Management").bold = True
+    if layout == "combined":
+        name.add_run("\ncontact@example.invalid")
+    else:
+        top.add_paragraph("contact@example.invalid")
+    document.add_heading("S U M M A R Y", level=1)
+    summary = document.add_paragraph(style="Heading 3")
+    summary.add_run("Staff Software Engineer focused on ")
+    summary.add_run("Linux kernel").bold = True
+    summary.add_run(" memory management and virtualization. Experienced with KVM, KUnit and patch backports.")
+    document.add_heading("Experience", level=1)
+    document.add_heading("Example Compute", level=1)
+    if layout == "combined":
+        cells = document.add_table(rows=1, cols=2).rows[0].cells
+        cells[0].text = "Staff Software Engineer"
+        cells[1].text = "Austin, TX | Oct 2025 - Present"
+    else:
+        document.add_paragraph("Staff Software Engineer\tAustin, TX | Oct 2025 - Present")
+    document.add_paragraph().add_run("Compute Cloud - Linux Kernel Memory").italic = True
+    document.add_paragraph("Maintain Linux kernel security through CVE triage and patch backports.", style="List Bullet")
+    document.add_paragraph("Profile Linux kernel memory pressure with eBPF and perf for KVM guests.", style="List Bullet")
+    document.add_paragraph("Validate host memory changes with KUnit and QEMU before release.", style="List Bullet")
+    stack = document.add_paragraph(style="List Bullet")
+    stack.add_run("Technology Stack:").bold = True
+    stack.add_run(" C, QEMU, perf, Linux Kernel, CXL, KUnit, KVM, eBPF, DMA, Git, Kconfig, RCU.")
+    document.add_paragraph("Example Health • Backend Engineer\tRemote | 2018 - 2025")
+    document.add_paragraph("Built Python and Django services for patient scheduling.", style="List Bullet")
+    document.add_paragraph("Technology Stack: Python, Django.")
+    document.save(source)
+
+    new_headline = "Staff Software Engineer | Linux Kernel Security & Virtualization"
+    new_summary = "Staff Software Engineer specializing in Linux kernel security and virtualization. Focuses on patch backports and validation with KUnit."
+    new_bullets = [
+        "Triage CVEs and backport patches to maintain Linux kernel security.",
+        "Use eBPF and perf to profile memory pressure on KVM guests.",
+        "Run KUnit and QEMU release checks for host memory changes.",
+    ]
+
+    async def fake_structured(_client, _model, _system, user, name, schema, _tokens):
+        assert name == "tailored_bullets", f"Unexpected extra model request: {name}"
+        assert "headlines" in schema["required"] and "[H1] Staff Software Engineer" in user
+        assert "[S1] Staff Software Engineer focused on" in user
+        assert "[T1] Staff Software Engineer" in user and "[P1] Compute Cloud" in user
+        assert "[R1] Austin" not in user
+        assert "Technology Stack: C" in user and "[B4] Built Python and Django" in user
+        return {
+            "headlines": [{"id": 1, "text": new_headline}],
+            "summaries": [{"id": 1, "text": new_summary}],
+            "titles": [{"id": 1, "text": "Staff Software Engineer, Kernel Security"}],
+            "projects": [{"id": 1, "text": "Compute Cloud - Linux Kernel Security"}],
+            "bullets": [{"id": i, "text": text} for i, text in enumerate(new_bullets, 1)],
+            "must_have": ["Linux Kernel", "KUnit", "KVM", "eBPF", "Python"],
+        }
+
+    monkeypatch.delenv("AIHAWK_TAILOR", raising=False)
+    monkeypatch.setattr(tailor_module, "structured", fake_structured)
+    monkeypatch.setattr(tailor_module, "to_pdf", fake_pdf)
+    result = asyncio.run(tailor_module.tailor(None, "model", source, "Linux Kernel security, KUnit, KVM, eBPF and Python", "Kernel Engineer", "Target", tmp_path / "out"))
+    output = Document(result.docx)
+    top = output.sections[0].header if layout == "header" else output
+    headline = next(p for p in top.paragraphs if new_headline in p.text)
+    assert any(run.text == new_headline and run.bold for run in headline.runs)
+    if layout == "combined":
+        assert headline.text == f"Example Candidate\n{new_headline}\ncontact@example.invalid"
+        assert output.tables[0].cell(0, 1).text == "Austin, TX | Oct 2025 - Present"
+    updated_summary = next(p for p in output.paragraphs if p.text == new_summary)
+    assert any(run.text == "Linux kernel" and run.bold for run in updated_summary.runs)
+    delimiter = "\n" if layout == "combined" else "\t"
+    assert f"Staff Software Engineer, Kernel Security{delimiter}Austin, TX | Oct 2025 - Present" in result.text
+    assert "Compute Cloud - Linux Kernel Security" in result.text
+    assert all(text in result.text for text in new_bullets)
+    stack = next(p for p in output.paragraphs if p.text.startswith("Technology Stack: Linux Kernel"))
+    assert stack.runs[0].bold and "Python" not in stack.text
+    assert "Technology Stack: Python, Django." in result.text
+    assert len(result.headlines) == len(result.summaries) == len(result.titles) == len(result.projects) == len(result.role_stacks) == 1
+    assert result.kept == []
+
+
+def test_a_heading_can_reframe_documented_security_work_but_cannot_invent_it() -> None:
+    old = "Linux Kernel Memory"
+    new = "Linux Kernel Security"
+    assert why_not(old, new, "Worked on Linux kernel memory and CVE triage.", longer=1.4, heading=True) == ""
+    assert "security focus" in why_not(old, new, "Worked on Linux kernel memory profiling.", longer=1.4, heading=True)
 
 
 def test_crowded_skills_keep_key_terms_in_fewer_evenly_spaced_rows(monkeypatch: pytest.MonkeyPatch) -> None:

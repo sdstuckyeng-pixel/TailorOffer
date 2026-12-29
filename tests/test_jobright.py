@@ -69,11 +69,30 @@ def test_the_jobs_are_found_wherever_the_reply_keeps_them() -> None:
 
 
 def test_profiles_are_kept(tmp_path: Path) -> None:
-    save_profile(tmp_path, Profile("Data Engineer", r"D:\cv\de.docx", 40))
-    save_profile(tmp_path, Profile("Full Stack", r"D:\cv\fs.docx"))
+    save_profile(tmp_path, Profile("Data Engineer", r"D:\cv\de.docx", 40, keywords='Python, ("Ruby on Rails" OR "Rails")'))
+    old = tmp_path / "Full Stack" / "profile.json"
+    old.parent.mkdir()
+    old.write_text(json.dumps({"name": "Full Stack", "resume": r"D:\cv\fs.docx"}), encoding="utf-8")
     found = load_profiles(tmp_path)
     assert [(each.name, each.resume, each.min_score) for each in found] == [("Data Engineer", r"D:\cv\de.docx", 40), ("Full Stack", r"D:\cv\fs.docx", 10)]
+    assert [each.keywords for each in found] == ['Python, ("Ruby on Rails" OR "Rails")', ""]
     assert found[0].browser_profile(tmp_path) == tmp_path / "Data Engineer" / "browser-profile"
+
+
+def test_keywords_match_literal_requirements_and_or_alternatives() -> None:
+    matches = jobright.matches_keywords
+    expression = 'Python, ("Ruby on Rails" OR "Rails")'
+    assert matches(expression, "<p>Build with ruby on <strong>rails</strong> and Python.</p>")
+    assert matches(expression, "PYTHON and Rails-based services.")
+    assert not matches(expression, "Build Rails services.")
+    assert not matches(expression, "Python with Railstack.")
+    assert not matches(expression, '<a title="Rails">Python</a>')
+    assert not matches("C, .NET", "C++ and .NET")
+    assert not matches('"Ruby on Rails"', "Ruby on\n\nRails")
+    assert matches('', '') and matches('"SQL, JSON", C#', "C# services with SQL, JSON")
+    for invalid in ('Python,', '(Rails OR)', '"Rails', '(Python'):
+        with pytest.raises(ValueError):
+            jobright.keyword_patterns(invalid)
 
 
 def test_one_page_platforms_go_to_onepage_and_the_rest_to_other() -> None:
@@ -236,6 +255,28 @@ def test_a_scrape_keeps_the_old_rules_and_marks_jobs_applied(tmp_path: Path, mon
     assert "refresh=true" in browser.asked[0] and "refresh=false" in browser.asked[1]
     assert all("sortCondition=1&" in path for path in browser.asked)  # Most recent, not Recommended
     assert browser.closed
+
+
+def test_keyword_misses_are_not_saved_or_marked_applied(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = item("Rails Engineer", "Example", "https://jobs.lever.co/example/1", jobDescription="Build Python services.",
+                 companyDesc="We built Rails.", jobSummary="A Rails job")
+    company_only = item("Platform Engineer", "Another", "https://jobs.lever.co/another/1")
+    company_only["companyResult"]["description"] = "Our company has teams using Ruby on Rails and Python."
+    second = item("Backend Engineer", "Example", "https://jobs.lever.co/example/2", qualifications={"mustHave": ["Python", "Rails"]})
+    browser = FakeJobright([first, company_only, second])
+    use(monkeypatch, browser)
+    profile = Profile("Backend", "resume.docx", keywords='Python, ("Ruby on Rails" OR "Rails")')
+    output, tally, _, added = run(tmp_path, profile, set())
+    assert added == ["Example | Backend Engineer"] and tally.keyword_skipped == 2
+    assert browser.applied == [second["jobResult"]["jobId"]]
+    source = job_sources(tmp_path / "jobs")[0]
+    assert [job.title for job in source.read(profile.keywords)] == ["Backend Engineer"]
+    assert source.read("Kubernetes") == []
+    sidecar = output.folder / jobright.DESCRIPTIONS_FILE
+    record = json.loads(sidecar.read_text(encoding="utf-8"))
+    del record["keyword_description"]
+    sidecar.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    assert len(source.read()) == 1 and source.read(profile.keywords) == []
 
 
 def test_a_company_is_saved_once_over_all_runs_and_profiles(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

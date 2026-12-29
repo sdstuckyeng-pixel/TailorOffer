@@ -17,9 +17,12 @@ import re
 from contextlib import nullcontext, suppress
 from dataclasses import asdict, dataclass, field
 from datetime import date
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from aihawk.describe import html_to_text
 
 # Each platform's name and the hosts its links are on, the more specific first. A host matches when the link's host is it
 # or ends with "." + it. Unknown ones are "other".
@@ -140,6 +143,46 @@ def clean_link(url: str) -> str:
 # -- profiles -------------------------------------------------------------------------------------------------------------------
 
 
+@lru_cache(maxsize=128)
+def keyword_patterns(expression: str) -> tuple[re.Pattern[str], ...]:
+    """Compile comma-separated requirements, each with optional OR alternatives and double quotes."""
+    if not expression.strip():
+        return ()
+    if expression.count('"') % 2:
+        raise ValueError("Close each quoted keyword with a double quote.")
+
+    outside_quotes = r'(?=(?:[^"]*"[^"]*")*[^"]*$)'
+    patterns = []
+    for group in re.split("," + outside_quotes, expression):
+        group = group.strip()
+        if group.startswith("(") and group.endswith(")"):
+            group = group[1:-1].strip()
+        alternatives = []
+        for term in re.split(r"(?<!\S)OR(?!\S)" + outside_quotes, group, flags=re.IGNORECASE):
+            term = term.strip()
+            if re.fullmatch(r'"[^"]*"', term):
+                term = term[1:-1]
+            elif any(char in term for char in '"()'):
+                raise ValueError('Use commas between requirements and OR inside a group, like Python, ("Ruby on Rails" OR "Rails").')
+            words = term.split()
+            if not words:
+                raise ValueError("Enter a keyword on both sides of each comma or OR.")
+            alternatives.append(r"\s+".join(map(re.escape, words)))
+        alternatives_text = "|".join(alternatives)
+        patterns.append(re.compile(rf"(?<![\w+#])(?:{alternatives_text})(?![\w+#]|\.\w)", re.IGNORECASE))
+    return tuple(patterns)
+
+
+def matches_keywords(expression: str, description: str) -> bool:
+    patterns = keyword_patterns(expression)
+    if not patterns:
+        return True
+    text = html_to_text(description)
+    # Test each paragraph independently so two unrelated fields cannot form a phrase together.
+    paragraphs = re.split(r"\n\s*\n", text)
+    return all(any(pattern.search(paragraph) for paragraph in paragraphs) for pattern in patterns)
+
+
 @dataclass
 class Profile:
     name: str
@@ -148,6 +191,7 @@ class Profile:
     url: str = "https://jobright.ai/jobs/recommend"
     # Profile-specific application answers. Keep the existing `contact` key in saved profiles.
     contact: dict[str, str] = field(default_factory=dict)
+    keywords: str = ""
 
     def folder(self, root: Path) -> Path:
         return root / safe_name(self.name)
@@ -205,7 +249,9 @@ def load_profiles(root: Path) -> list[Profile]:
         try:
             data = json.loads(settings.read_text(encoding="utf-8"))
             contact = {str(key): str(value) for key, value in (data.get("contact") or {}).items() if str(value).strip()}
-            found.append(Profile(str(data["name"]), str(data["resume"]), int(data.get("min_score", 10)), str(data.get("url") or Profile.url), contact))
+            keywords = str(data.get("keywords") or "")
+            keyword_patterns(keywords)
+            found.append(Profile(str(data["name"]), str(data["resume"]), int(data.get("min_score", 10)), str(data.get("url") or Profile.url), contact, keywords))
         except (OSError, ValueError, KeyError, TypeError):
             continue
     return sorted(found, key=lambda profile: profile.name.lower())
@@ -231,6 +277,7 @@ class Found:
     location: str = ""
     description: str = ""
     jobright_id: str = ""
+    keyword_description: str | None = None
 
     @property
     def platform(self) -> str:
@@ -270,8 +317,9 @@ FIELD_NAMES = {
     "id": ("jobid", "id"),
 }
 # The parts of a posting, in the order a description is put together from them.
+FULL_DESCRIPTION_FIELDS = ("description", "jobdescription", "job_description")
 TEXT_NAMES = ("jobsummary", "summary", "companydesc", "coreresponsibilities", "responsibilities", "qualifications", "musthave",
-              "preferredhave", "requirements", "benefits", "description")
+              "preferredhave", "requirements", "benefits", *FULL_DESCRIPTION_FIELDS)
 
 
 def _flat(item: Any, depth: int = 0, into: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -310,10 +358,18 @@ def found_from(item: Any) -> Found | None:
         number = round(float(score)) if score != "" else 0
     except (TypeError, ValueError):
         number = 0
-    parts = [_text(fields[name]) for name in TEXT_NAMES if name in fields]
-    description = "\n\n".join([company, title, *(part for part in parts if part)])
+    parts = {name: _text(fields[name]) for name in TEXT_NAMES if name in fields}
+    description = "\n\n".join([company, title, *(part for part in parts.values() if part)])
+    job_result = item.get("jobResult")
+    if isinstance(job_result, dict):
+        fields = _flat(job_result)
+        parts = {name: _text(fields[name]) for name in TEXT_NAMES if name in fields}
+    full_description = next((parts[name] for name in FULL_DESCRIPTION_FIELDS if parts.get(name)), "")
+    keyword_description = full_description or "\n\n".join(
+        part for name, part in parts.items() if part and name not in ("companydesc", "jobsummary", "summary")
+    )
     return Found(company, title, link, number, _text(first("work_style")), _text(first("salary")), _text(first("location")),
-                 description, _text(first("id")))
+                 description, _text(first("id")), keyword_description)
 
 
 def jobs_in(payload: Any) -> list[Any]:
@@ -382,10 +438,13 @@ class Tally:
     not_wanted: int = 0
     marked: int = 0
     not_marked: int = 0
+    keyword_skipped: int = 0
 
     def words(self) -> str:
         words = (f"{self.saved} saved · {self.low_score} low score · {self.same_company} same company · {self.already_had} already had"
                  f" · {self.not_wanted} not wanted (LinkedIn, Dice, ZipRecruiter, Built In) · {self.marked} marked applied")
+        if self.keyword_skipped:
+            words += f" · {self.keyword_skipped} skipped by keywords"
         return words + (f" ({self.not_marked} could not be)" if self.not_marked else "")
 
 
@@ -442,6 +501,10 @@ async def _take(job: Found, profile: Profile, companies: set[str], companies_fil
     and marked. Under the score: skipped, and marked only when its company is in companies.txt (it will never be wanted,
     while another low one may be once the score is lowered). At the score or over: always marked, and saved when its
     company is not in companies.txt and its link is new; its company is then written there."""
+    keyword_description = job.description if job.keyword_description is None else job.keyword_description
+    if not matches_keywords(profile.keywords, keyword_description):
+        tally.keyword_skipped += 1
+        return False
     if job.platform in NOT_WANTED:
         tally.not_wanted += 1
         return True
@@ -589,7 +652,8 @@ class Output:
             self.fillable += 1
         if job.description:
             with (self.folder / DESCRIPTIONS_FILE).open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps({"link": job.link, "description": job.description}) + "\n")
+                keyword_description = job.description if job.keyword_description is None else job.keyword_description
+                handle.write(json.dumps({"link": job.link, "description": job.description, "keyword_description": keyword_description}) + "\n")
         platforms = self.counts.setdefault(job.file, {})
         platforms[job.platform] = platforms.get(job.platform, 0) + 1
 
@@ -628,14 +692,16 @@ def ensure_fill_file(folder: Path) -> None:
             write_row(folder / f"{FILL_FILE}.csv", {key: row.get(key) or "" for key in CSV_FIELDS})
 
 
-def descriptions(folder: Path) -> dict[str, str]:
+def descriptions(folder: Path, *, for_keywords: bool = False) -> dict[str, str]:
     """The descriptions a run kept, by the link its CSV has; empty for a folder without them."""
     found: dict[str, str] = {}
     with suppress(OSError):
         for line in (folder / DESCRIPTIONS_FILE).read_text(encoding="utf-8").splitlines():
             with suppress(ValueError, KeyError, TypeError):
                 data = json.loads(line)
-                found[str(data["link"])] = str(data["description"])
+                text = data.get("keyword_description") if for_keywords else data["description"]
+                if isinstance(text, str):
+                    found[str(data["link"])] = text
     return found
 
 

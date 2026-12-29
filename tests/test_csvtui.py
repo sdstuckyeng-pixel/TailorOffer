@@ -339,6 +339,7 @@ def test_j_makes_a_profile_and_scrapes_with_it(app: CsvApp, tmp_path: Path, monk
             await pilot.press("enter")
             await answer(pilot, str(resume))
             await answer(pilot, "30")
+            await answer(pilot, 'Python, ("Ruby on Rails" OR "Rails")')
             for _ in range(20):
                 await pilot.pause()
                 if not app.scraping and asked:
@@ -347,6 +348,7 @@ def test_j_makes_a_profile_and_scrapes_with_it(app: CsvApp, tmp_path: Path, monk
     asyncio.run(scenario())
     profile = asked["profile"]
     assert (profile.name, Path(profile.resume), profile.min_score) == ("Full Stack", resume.resolve(), 30)
+    assert profile.keywords == 'Python, ("Ruby on Rails" OR "Rails")'
     assert "https://acme.example/apply" in asked["known"]  # the jobs AIHawk has are not scraped again
     assert (tmp_path / "jobright-profiles" / "Full Stack" / "profile.json").is_file()
     text = said(app)
@@ -491,6 +493,7 @@ def test_a_new_profile_picks_a_pdf_from_resume_and_its_jobs_are_not_tailored(app
             assert listed == ["Alex Lee (Backend).pdf", "cv.docx", "Another file…"]  # the PDFs first
             await pilot.press("enter")
             await answer(pilot, "40")
+            await answer(pilot, "")  # the keyword filter is optional
             for _ in range(20):
                 await pilot.pause()
                 if not app.scraping and asked:
@@ -614,6 +617,7 @@ def test_e_in_the_j_list_gives_a_profile_its_own_email_and_its_list_is_sent_with
     save_profile(root, Profile("Founding", str(resume)))
     output = Output.start(tmp_path / "jobs", Profile("Founding", str(resume)), date(2026, 12, 3))
     output.add(found_from(item("Engineer", "Umbrella", "https://jobs.lever.co/umbrella/1")))  # type: ignore[arg-type]
+    output.add(found_from(item("Java Engineer", "Other", "https://jobs.lever.co/other/1", description="Build Python services")))  # type: ignore[arg-type]
 
     async def scenario() -> None:
         async with app.run_test(size=(160, 40)) as pilot:
@@ -628,7 +632,7 @@ def test_e_in_the_j_list_gives_a_profile_its_own_email_and_its_list_is_sent_with
             table = app.screen.query_one(DataTable)
             assert [str(table.get_row_at(at)[0]) for at in range(table.row_count)] == [
                 "Full name", "Email", "Phone", "LinkedIn", "GitHub", "Website", "Location", "Current company",
-                "Gender", "Hispanic or Latino", "Race or ethnicity", "Veteran status", "Disability status",
+                "Gender", "Hispanic or Latino", "Race or ethnicity", "Veteran status", "Disability status", "Required job keywords",
             ]
             await pilot.press("down", "enter")  # Email
             for _ in range(5):
@@ -650,6 +654,13 @@ def test_e_in_the_j_list_gives_a_profile_its_own_email_and_its_list_is_sent_with
             for _ in range(5):
                 await pilot.pause()
             assert str(app.screen.query_one(DataTable).get_row_at(9)[1]) == "No"
+            app.screen.query_one(DataTable).move_cursor(row=13)
+            await pilot.press("enter")
+            await pilot.pause()
+            assert isinstance(app.screen, TextPrompt)
+            app.screen.query_one(Input).value = "Java"
+            await pilot.press("enter")
+            await pilot.pause()
             await pilot.press("escape")
             for _ in range(5):
                 await pilot.pause()
@@ -661,9 +672,11 @@ def test_e_in_the_j_list_gives_a_profile_its_own_email_and_its_list_is_sent_with
             for _ in range(5):
                 await pilot.pause()
             assert app.contact == {"email": "oliver@example.com", "hispanic_or_latino": "No"} and app.copilot.contact == app.contact
+            assert [job.company for job in app.jobs] == ["Umbrella"]
 
     asyncio.run(scenario())
     assert profile_named(root, "Founding").contact == {"email": "oliver@example.com", "hispanic_or_latino": "No"}  # type: ignore[union-attr]
+    assert profile_named(root, "Founding").keywords == "Java"  # type: ignore[union-attr]
     assert "Founding: Email set to oliver@example.com." in said(app)
 
 

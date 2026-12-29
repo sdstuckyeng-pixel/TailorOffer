@@ -93,18 +93,24 @@ class Source:
     count: int = 0
     profile: str = ""  # the Jobright profile whose scrape it is: its contact details are used for these jobs
 
-    def read(self) -> list[Job]:
+    def read(self, keywords: str = "") -> list[Job]:
         """The jobs of its files; a Jobright run's come with the descriptions the run kept beside its CSV files."""
-        from aihawk.jobright import descriptions
+        from aihawk.jobright import descriptions, matches_keywords
 
         jobs: list[Job] = []
         seen: set[str] = set()
         for path in self.files:
             kept = descriptions(path.parent)
+            keyword_text = descriptions(path.parent, for_keywords=True) if keywords else {}
             for job in read_jobs_csv(path):
-                if job.url not in seen:
-                    seen.add(job.url)
-                    jobs.append(replace(job, description=kept[job.url]) if not job.description and job.url in kept else job)
+                if job.url in seen:
+                    continue
+                if keywords and not matches_keywords(keywords, keyword_text.get(job.url, job.description)):
+                    continue
+                if not job.description and job.url in kept:
+                    job = replace(job, description=kept[job.url])
+                seen.add(job.url)
+                jobs.append(job)
         return jobs
 
 

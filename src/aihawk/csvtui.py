@@ -52,6 +52,7 @@ from aihawk.jobright import (
     Profile,
     all_companies,
     clean_link,
+    keyword_patterns,
     load_profiles,
     platform_of,
     profile_named,
@@ -93,7 +94,24 @@ STATUS_COLOURS = (("✓", "green"), ("✗", "red"), ("Waiting:", "yellow"), ("Ap
 def profile_about(profile: Profile) -> str:
     """A profile's row in the j list: its resume, the lowest score it keeps, and the email its jobs are sent with."""
     pdf = " (sent as it is)" if profile.resume.lower().endswith(".pdf") else ""
-    return f"resume {Path(profile.resume).name}{pdf} · score {profile.min_score}+ · {profile.contact.get('email') or 'your main email'}"
+    keywords = " · keyword filter" if profile.keywords else ""
+    return f"resume {Path(profile.resume).name}{pdf} · score {profile.min_score}+ · {profile.contact.get('email') or 'your main email'}{keywords}"
+
+
+def keyword_prompt(value: str = "") -> TextPrompt:
+    def check(expression: str) -> str | None:
+        try:
+            keyword_patterns(expression)
+        except ValueError as error:
+            return str(error)
+        return None
+
+    return TextPrompt(
+        "Required words or phrases in job descriptions (optional)", value=value,
+        placeholder='Python, ("Ruby on Rails" OR "Rails")',
+        hint="Every comma-separated requirement must match · OR allows alternatives · Enter saves · blank clears · Esc goes back",
+        check=check,
+    )
 
 
 def pick(asked: str, choices: list[Any], name: Callable[[Any], str]) -> Any:
@@ -377,9 +395,10 @@ class CsvApp(App[None]):
         resume = source.resume if source.resume is not None and source.resume.is_file() else self.main_resume
         if source.resume is not None and resume is self.main_resume:
             self.say(f"The resume {source.resume} is missing: {self.main_resume.name} is used for this list.")
-        self.source, self.resume, self.jobs = source, resume, source.read()
         # A Jobright profile's list is sent with that profile's own name, email, phone and links where it has them.
         profile = profile_named(self.project / PROFILES_FOLDER, source.profile) if source.profile else None
+        keywords = profile.keywords if profile else ""
+        self.source, self.resume, self.jobs = source, resume, source.read(keywords=keywords)
         self.contact = dict(profile.contact) if profile else {}
         if self.copilot is not None:
             self.copilot.contact = self.contact
@@ -402,7 +421,8 @@ class CsvApp(App[None]):
         self.build()
         self.show_count()
         how = f"sent as it is (a PDF, not tailored): {self.resume.name}" if self.as_is else f"tailored from {self.resume.name}"
-        self.say(f"{len(self.jobs)} jobs: {source.label}, {how}.")
+        qualifier = " matching the profile keywords" if keywords else ""
+        self.say(f"{len(self.jobs)} jobs{qualifier}: {source.label}, {how}.")
 
     @property
     def as_is(self) -> bool:
@@ -549,16 +569,32 @@ class CsvApp(App[None]):
             await self.run_scrapes(chosen, root)
 
     async def edit_contact(self, root: Path, profile: Profile) -> None:
-        """Edit the application answers that this profile can override."""
+        """Edit profile keywords and application answers."""
         main = self.session.store.answers()
         while True:
             rows = [
                 (key, label, profile.contact.get(key) or f"(your main answer: {main.get(key) or 'none'})")
                 for key, label in PROFILE_FIELDS
             ]
-            key = await self.push_screen_wait(Settings(rows, f"{profile.name}: sent with these, in place of your main answers"))
+            rows.append(("keywords", "Required job keywords", profile.keywords or "Any description"))
+            key = await self.push_screen_wait(Settings(rows, f"{profile.name} profile settings"))
             if key is None:
                 return
+            if key == "keywords":
+                keywords = await self.push_screen_wait(keyword_prompt(profile.keywords))
+                if keywords is None or keywords == profile.keywords:
+                    continue
+                active = self.source is not None and self.source.profile == profile.name
+                if active and (self.busy or self.batching or (self.copilot is not None and self.copilot.is_open)
+                               or any(not item.done() for item in self.prepared.values())):
+                    self.say("Finish or stop this profile's active run before changing its job keywords.")
+                    return
+                profile.keywords = keywords
+                save_profile(root, profile)
+                self.say(f"{profile.name} job keyword filter {'saved' if keywords else 'cleared'}.")
+                if active and self.source is not None:
+                    self.use_source(self.source)
+                continue
             label = dict(PROFILE_FIELDS)[key]
             question = f"{profile.name}: {label}"
             value = "custom"
@@ -610,7 +646,10 @@ class CsvApp(App[None]):
         score = await self.push_screen_wait(TextPrompt("The lowest Jobright match score worth saving", value="10", check=score_problem))
         if score is None:
             return None
-        profile = Profile(name, str(Path(resume.strip().strip('"')).resolve()), int(score))
+        keywords = await self.push_screen_wait(keyword_prompt())
+        if keywords is None:
+            return None
+        profile = Profile(name, str(Path(resume.strip().strip('"')).resolve()), int(score), keywords=keywords)
         save_profile(root, profile)
         self.say(f"Profile {name} made. Its browser opens on Jobright: sign in there once, it is remembered.")
         return profile

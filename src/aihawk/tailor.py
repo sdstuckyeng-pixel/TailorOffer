@@ -64,19 +64,22 @@ Compare projects across every role. Use research about the listed employers and 
 Rank projects by similarity of the engineering problem, scope of ownership, technical depth and documented results. Use
 recency only as a tie-breaker. Highlight the strongest project in the summary and lead with it within its own role. An
 unrelated recent role can read as originally written. Keep employment entries in their original order.
-You may feature a different project when the original resume documents the candidate's work on it at that employer.
-Use public sources for product context. Attribute work, technology use and results only where the candidate's resume
-supports them, and keep each project's evidence with the corresponding project heading.
+Use public sources for product context. Within the selected role, shift the emphasis to the aspect of the work that best
+matches the posting. You may reframe the same project around a different demonstrated specialty or feature another
+documented project from that employer. Preserve the underlying work, employer, industry, systems, tools, ownership and
+outcomes. Keep each project's evidence with the corresponding project heading.
 
 Return "company" as a short description of the target company and team, with uncertainty where the available evidence is
 limited. Return "requirements" as the posting's main screening terms, ranked by importance, for the match report. That list
 is for analysis. Include a term in the resume only where it describes documented work.
 Return "order" with every numbered bullet in relevance order. Bullets move only within their own job.
 
-Return the [B<number>] edits in "bullets". Emphasize the parts of the real project that relate to the posting. Keep each
-employer's actual industry, product and users. Keep technologies and metrics with the role and project that support them.
-A technology listed elsewhere in the resume is not enough to claim that it was used on this project. Keep the candidate's
-actual level of ownership. Leave a bullet unchanged if there is no useful, well-supported edit.
+Return the [B<number>] edits in "bullets". Review every bullet in the selected role and make the connection specific where
+the work supports it. Reorder details around the target specialty and put the strongest evidence first. For a Linux kernel
+security role, for example, lead with documented hardening, patch backports, CVE triage or device isolation. Describe memory
+work, profiling and regression checks as concrete supporting work, with a security connection only where the evidence
+supports one. Keep each employer's actual industry, product and users. Keep technologies and metrics with the role and
+project that support them. Leave an unrelated bullet as written when a rewrite would invent a connection.
 
 Write experience bullets in the plain voice of the engineer who did the work. Use active voice and omit 'I' and 'we'.
 - Make the action unmistakable. Usually open with an ordinary verb that names what the candidate reviewed, changed, wrote,
@@ -115,9 +118,10 @@ where a source supports the connection to this team, otherwise describe the work
 
 SECTION_REWRITES = """
 Tailor the marked resume sections for this posting using only facts from the original resume:
-- [S<number>] goes in "summaries": rewrite the existing professional summary around the candidate's most relevant
-  qualifications and project, whether it was in the newest role or an earlier one. Use two or three short sentences where
-  the existing space permits, in the same voice, with documented skills, achievements and years.
+- [H<number>] goes in "headlines": rewrite the professional headline under the name. Put the target specialty first in its
+  description, keep the candidate's seniority and profession accurate and preserve the original one-line format.
+- [S<number>] goes in "summaries": rewrite the existing professional summary as a coherent pitch for this posting. Lead
+  with the strongest documented specialty and project, support it with specific work and keep documented years of experience.
 - [T<number>] goes in "titles": give only the existing role title reworded to highlight a relevant specialty demonstrated
   in that role. Keep its seniority and function accurate. Never copy an unearned job title from the posting or include the
   employer, location or dates. If there is no accurate improvement, return the original title.
@@ -127,6 +131,8 @@ Tailor the marked resume sections for this posting using only facts from the ori
 - [P<number>] goes in "projects": write a short product or project heading for the work documented below it. Keep the
   documented product name where useful and focus the rest on the relevant specialty. A different named project is eligible
   only when that block's original work supports it. Keep the heading with the bullets it describes.
+The professional headline, summary, selected role title, project heading and bullets should reinforce the same emphasis.
+The Technology Stack rows are evidence for the role and are ordered locally after the rewrite.
 Return one entry for each marked item, using its numeric ID. Use empty arrays for markers absent from the resume.
 """
 
@@ -179,8 +185,9 @@ SCHEMA: dict[str, Any] = {
         "summaries": _NUMBERED_TEXT,
         "titles": _NUMBERED_TEXT,
         "projects": _NUMBERED_TEXT,
+        "headlines": _NUMBERED_TEXT,
     },
-    "required": ["company", "requirements", "order", "bullets", "roles", "summaries", "titles", "projects"],
+    "required": ["company", "requirements", "order", "bullets", "roles", "summaries", "titles", "projects", "headlines"],
     "additionalProperties": False,
 }
 # The research method's answer: the job decoded and the experience matched, kept for changes.md, besides the bullets.
@@ -240,6 +247,7 @@ class Rewrite:
     summaries: dict[int, str] = field(default_factory=dict)
     titles: dict[int, str] = field(default_factory=dict)
     projects: dict[int, str] = field(default_factory=dict)
+    headlines: dict[int, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -311,6 +319,8 @@ class Tailored:
     roles: list[tuple[str, str]] = field(default_factory=list)
     projects: list[tuple[str, str]] = field(default_factory=list)
     projects_moved: int = 0
+    headlines: list[tuple[str, str]] = field(default_factory=list)
+    role_stacks: list[tuple[str, str]] = field(default_factory=list)
 
 
 def find_resume(folder: Path) -> Path:
@@ -327,11 +337,15 @@ def find_resume(folder: Path) -> Path:
 
 def _paragraphs(document: Any) -> list[Paragraph]:
     """Every paragraph of the body in reading order, those in tables and text boxes too, but not the hidden fallback copies."""
+    return _paragraphs_in(document.element.body, document)
+
+
+def _paragraphs_in(container: Any, parent: Any) -> list[Paragraph]:
     found = []
-    for element in document.element.body.iter(qn("w:p")):
+    for element in container.iter(qn("w:p")):
         if any(ancestor.tag == FALLBACK for ancestor in element.iterancestors()):
             continue
-        found.append(Paragraph(element, document))
+        found.append(Paragraph(element, parent))
     return found
 
 
@@ -376,7 +390,7 @@ def bullets_of(document: Any) -> list[Bullet]:
             continue
         prefix = typed.group(1) if typed else ""
         words = text[len(prefix):].strip()
-        if len(words) < SHORTEST_BULLET:
+        if len(words) < SHORTEST_BULLET or STACK_LABEL.match(words):
             continue
         found.append(Bullet(paragraph, prefix, words, _markup(paragraph, len(prefix))))
     return found
@@ -472,7 +486,7 @@ def summaries_of(document: Any) -> list[Bullet]:
         if _section_heading(text) == "summary":
             in_summary = True
         elif in_summary and text:
-            if _heading(paragraph):
+            if _section_heading(text) or (_heading(paragraph) and len(text.split()) <= 8 and not text.endswith((".", "!", "?"))):
                 break
             if _plain(paragraph):
                 typed = TYPED_BULLET.match(paragraph.text)
@@ -480,6 +494,22 @@ def summaries_of(document: Any) -> list[Bullet]:
                 if words := paragraph.text[len(prefix):].strip():
                     found.append(Bullet(paragraph, prefix, words, _markup(paragraph, len(prefix))))
     return found
+
+
+def _skill_line(paragraph: Paragraph) -> SkillLine:
+    typed = TYPED_BULLET.match(paragraph.text)
+    prefix = typed.group(1) if typed else ""
+    words = paragraph.text[len(prefix):].strip()
+    marked = _markup(paragraph, len(prefix))
+    label, colon, rest = words.partition(":")
+    if colon and 0 < len(label) <= SKILL_LABEL_MAX and "," not in label:
+        items = split_skills(rest)
+        mark_label, _, after = marked.partition(":")
+        # Preserve whether the colon is part of the bold label.
+        lead = mark_label.rstrip() + (":** " if after.startswith("**") else ": ")
+    else:
+        items, lead = split_skills(words), ""
+    return SkillLine(Bullet(paragraph, prefix, words, marked), lead, items)
 
 
 def skill_lines_of(document: Any) -> list[SkillLine]:
@@ -498,20 +528,9 @@ def skill_lines_of(document: Any) -> list[SkillLine]:
             break
         if not _plain(paragraph):
             continue
-        typed = TYPED_BULLET.match(paragraph.text)
-        prefix = typed.group(1) if typed else ""
-        words = paragraph.text[len(prefix):].strip()
-        marked = _markup(paragraph, len(prefix))
-        label, colon, rest = words.partition(":")
-        if colon and 0 < len(label) <= SKILL_LABEL_MAX and "," not in label:
-            items = split_skills(rest)
-            mark_label, _, after = marked.partition(":")
-            # "**Database**: MySQL" keeps its label as it is; "**Database:** MySQL" has the colon bold with it.
-            lead = mark_label.rstrip() + (":** " if after.startswith("**") else ": ")
-        else:
-            items, label, lead = split_skills(words), "", ""
-        if items and (label or len(items) >= 2):
-            found.append(SkillLine(Bullet(paragraph, prefix, words, marked), lead, items))
+        line = _skill_line(paragraph)
+        if line.items and (line.lead or len(line.items) >= 2):
+            found.append(line)
     return found
 
 
@@ -531,9 +550,9 @@ def _experience_paragraphs(document: Any) -> list[Paragraph] | None:
             if heading:
                 in_experience = False
                 continue
-            if style in ("heading 1", "title") and _role_title(paragraph) is None:
-                following = next((row for row in paragraphs[at + 1:] if row.text.strip()), None)
-                if following is None or _split_title(following) is None:
+            if style in ("heading 1", "title") and _role_title(paragraph) is None and not STACK_LABEL.match(paragraph.text.strip()):
+                following = [row for row in paragraphs[at + 1:] if row.text.strip()][:2]
+                if not following or _split_title(*following) is None:
                     in_experience = False
                     continue
             if experience is not None:
@@ -1087,6 +1106,8 @@ async def tailor_skills(
 
 ROLE_LABEL = re.compile(r"^(\*\*)?(Role|Summary|Scope|Overview|Project|Product|Program)(\*\*)?\s*:(\*\*)?\s*", re.IGNORECASE)
 PROJECT_LABELS = {"project", "product", "program"}
+STACK_LABEL = re.compile(r"^(?:(?:technology|technical|tech|tools? and technology) stack|technologies(?: used)?|tools used|environment)\s*:", re.IGNORECASE)
+ROLE_STACK_LIMIT = 10
 ROLE_LONGER = 1.4
 ROLE_SEPARATOR = re.compile(r"^[^\t\n|•·]+[•·][ \u00a0]*")
 TITLE_END = re.compile(r"[\t\r\n|]| {2,}")
@@ -1097,6 +1118,10 @@ TITLE_WITH_LOCATION = re.compile(
     r"(?=\s+[A-Z][\w.'-]*(?:\s+[A-Z][\w.'-]*)*,\s*[A-Z]{2}\s*$)"
 )
 TITLE_LEVEL = re.compile(r"\b(staff|principal|senior|sr|junior|jr|associate|intern|lead|manager|director|head|chief)\b|\b(?:II|III|IV)\b", re.IGNORECASE)
+PROFESSIONAL_TITLE = re.compile(
+    r"\b(?:engineer|developer|architect|scientist|analyst|administrator|manager|consultant|designer|researcher|specialist|sre|director|tester)\b",
+    re.IGNORECASE,
+)
 # What changes.md says of a resume made without the posting: such a one is made again when the posting can be read.
 NO_DESCRIPTION = "The job description could not be read, so the original resume was used."
 
@@ -1107,6 +1132,7 @@ class RoleTitle:
     start: int
     end: int
     marked: str
+    metadata: Paragraph | None = None
 
     def replace(self, title: str) -> None:
         """Replace only the title characters, retaining the surrounding Word runs and tab stops."""
@@ -1124,6 +1150,32 @@ class RoleTitle:
             run.text = prefix + replacement + suffix
 
 
+@dataclass
+class Headline(RoleTitle):
+    """The professional title and specialty displayed near the candidate's name."""
+
+
+def headline_of(document: Any) -> Headline | None:
+    """Read a professional headline near the top of the body or in the first page's Word header."""
+    section = document.sections[0]
+    header = section.first_page_header if section.different_first_page_header_footer else section.header
+    header_rows = [] if header.is_linked_to_previous else _paragraphs_in(header._element, header)
+    for paragraphs in (_paragraphs(document), header_rows):
+        for paragraph in [row for row in paragraphs if row.text.strip()][:6]:
+            if _section_heading(paragraph.text):
+                break
+            if _numbered(paragraph) or not _plain(paragraph):
+                continue
+            for line in re.finditer(r"[^\n]+", paragraph.text):
+                text = line.group().strip()
+                title = text.partition("|")[0]
+                if (len(title.split()) <= 12 and PROFESSIONAL_TITLE.search(title) and len(text) <= 180
+                        and not re.search(r"@|https?://|\t", text) and not ROLE_DATES.search(text)):
+                    start = line.start() + len(line.group()) - len(line.group().lstrip())
+                    return Headline(paragraph, start, start + len(text), text)
+    return None
+
+
 def _role_title(paragraph: Paragraph) -> RoleTitle | None:
     """Find the title portion of an Employer • Title row, ahead of its location and dates."""
     text = paragraph.text
@@ -1136,22 +1188,35 @@ def _role_title(paragraph: Paragraph) -> RoleTitle | None:
     words = (rest[:delimiter.start()] if delimiter else rest).rstrip()
     if delimiter and delimiter.group() == "|" and (location := TITLE_WITH_LOCATION.match(words)):
         words = location.group(1)
-    if not words or len(words) > 80 or "," in words or "•" in words or "·" in words:
+    if not words or len(words) > 80 or ("," in words and delimiter is None) or "•" in words or "·" in words:
         return None
     return RoleTitle(paragraph, start, start + len(words), words)
 
 
-def _split_title(paragraph: Paragraph) -> RoleTitle | None:
-    """Find the title in a separate title-and-dates row, below an employer heading."""
+def _split_title(paragraph: Paragraph, following: Paragraph | None = None) -> RoleTitle | None:
+    """Find the title below an employer heading, including when dates are in a separate Word cell."""
     text = paragraph.text
-    delimiter = TITLE_END.search(text)
-    if delimiter is None or not ROLE_DATES.search(text, delimiter.start()) or _numbered(paragraph) or not _plain(paragraph):
+    if _numbered(paragraph) or TYPED_BULLET.match(text) or ROLE_SEPARATOR.match(text) or not _plain(paragraph):
         return None
-    title = text[:delimiter.start()].strip()
-    if not title or len(title) > 80 or ROLE_SEPARATOR.match(text) or TYPED_BULLET.match(text):
+    metadata = None
+    delimiter = TITLE_END.search(text)
+    if delimiter and ROLE_DATES.search(text, delimiter.start()):
+        title = text[:delimiter.start()].strip()
+        if ("," in title or title.casefold() in {"remote", "hybrid", "on-site", "onsite"}) and not PROFESSIONAL_TITLE.search(title):
+            return None
+    elif following is not None and len(following.text) <= 120 and ROLE_DATES.search(following.text) and not ROLE_DATES.search(text):
+        title = text.strip()
+        if not PROFESSIONAL_TITLE.search(title) or _numbered(following) or TYPED_BULLET.match(following.text) or ROLE_SEPARATOR.match(following.text):
+            return None
+        if PROFESSIONAL_TITLE.search(following.text):
+            return None
+        metadata = following
+    else:
+        return None
+    if not title or len(title) > 80:
         return None
     start = text.index(title)
-    return RoleTitle(paragraph, start, start + len(title), title)
+    return RoleTitle(paragraph, start, start + len(title), title, metadata)
 
 
 @dataclass
@@ -1169,10 +1234,13 @@ def _experience_roles(document: Any) -> list[ExperienceRole]:
     for at, paragraph in enumerate(paragraphs):
         if not paragraph.text.strip():
             continue
+        if headers and (metadata := headers[-1][2].metadata) is not None and metadata._p == paragraph._p:
+            previous = at
+            continue
         if title := _role_title(paragraph):
             employer = paragraph.text[:title.start].strip(" \t•·")
             headers.append((at, employer, title))
-        elif previous is not None and (title := _split_title(paragraph)):
+        elif previous is not None and (title := _split_title(paragraph, paragraphs[at + 1] if at + 1 < len(paragraphs) else None)):
             employer = paragraphs[previous].text.strip(" \t❖◆▪•·")
             if 0 < len(employer) <= 100 and not TYPED_BULLET.match(paragraphs[previous].text) and not _section_heading(employer):
                 headers.append((previous, employer, title))
@@ -1201,6 +1269,7 @@ def research_context(source: Path, posting: str) -> tuple[list[str], dict[str, l
 class RoleLine:
     bullet: Bullet  # the first paragraph, as a bullet with no symbol: it is rewritten in place
     rest: list[Paragraph]  # the paragraphs the line runs on into (one sentence broken over lines): removed when it is rewritten
+    project: bool = False
 
     @property
     def marked(self) -> str:
@@ -1254,12 +1323,14 @@ def roles_of(document: Any) -> list[RoleLine]:
     """Find labelled descriptions and plain descriptions directly below a recognized role title."""
     experience = _experience_paragraphs(document)
     paragraphs = experience if experience is not None else _paragraphs(document)
-    title_rows = {role.title.paragraph._p for role in _experience_roles(document)}
+    roles = _experience_roles(document)
+    title_rows = {role.title.paragraph._p for role in roles}
+    metadata_rows = {role.title.metadata._p for role in roles if role.title.metadata is not None}
     found: list[RoleLine] = []
     below_title = False
     for at, paragraph in enumerate(paragraphs):
         text = paragraph.text.strip()
-        if not text:
+        if not text or paragraph._p in metadata_rows:
             continue
         if paragraph._p in title_rows:
             below_title = True
@@ -1267,14 +1338,15 @@ def roles_of(document: Any) -> list[RoleLine]:
         label = ROLE_LABEL.match(text)
         is_description = ((label is not None and label.end() < len(text)) or (below_title and not _heading(paragraph)))
         below_title = False
-        if not is_description or _project_heading(paragraph) or _numbered(paragraph) or TYPED_BULLET.match(paragraph.text) or not _plain(paragraph):
+        if (not is_description or STACK_LABEL.match(text) or _project_heading(paragraph) or _numbered(paragraph)
+                or TYPED_BULLET.match(paragraph.text) or not _plain(paragraph)):
             continue
         rest = []
         for following in paragraphs[at + 1 :]:
             text = following.text.strip()
             if (
                 not text or not text[0].islower() or ROLE_SEPARATOR.match(text) or _heading(following)
-                or _project_heading(following) or _numbered(following) or TYPED_BULLET.match(following.text) or not _plain(following)
+                or STACK_LABEL.match(text) or _project_heading(following) or _numbered(following) or TYPED_BULLET.match(following.text) or not _plain(following)
                 or following._p.getparent() is not paragraph._p.getparent()
             ):
                 break
@@ -1286,6 +1358,7 @@ def roles_of(document: Any) -> list[RoleLine]:
 def marked_text(
     document: Any, bullets: list[Bullet], roles: list[RoleLine] | None = None,
     summaries: list[Bullet] | None = None, titles: list[RoleTitle] | None = None, projects: list[RoleLine] | None = None,
+    headline: Headline | None = None,
 ) -> str:
     """Give each editable item an ID and include the original employer row as context for its title."""
     marked = {line.paragraph._p: f"[B{number}] {line.marked}" for number, line in enumerate(bullets, 1)}
@@ -1295,7 +1368,12 @@ def marked_text(
     marked.update({line.paragraph._p: f"{line.paragraph.text.strip()}\n[T{number}] {line.marked}" for number, line in enumerate(titles or (), 1)})
     carried = {paragraph._p for role in roles or () for paragraph in role.rest}
     lines = []
-    for paragraph in _paragraphs(document):
+    paragraphs = _paragraphs(document)
+    if headline is not None:
+        marked[headline.paragraph._p] = f"[H1] {headline.marked}"
+        if all(paragraph._p != headline.paragraph._p for paragraph in paragraphs):
+            lines.append(marked[headline.paragraph._p])
+    for paragraph in paragraphs:
         text = paragraph.text.strip()
         if text and paragraph._p not in carried:
             lines.append(marked.get(paragraph._p, text))
@@ -1306,6 +1384,7 @@ def _role_text(role: RoleLine, after: str) -> str:
     """A rewritten role line with the original's label in front, as it was written (bold or not), whatever the model did with it."""
     label = ROLE_LABEL.match(role.marked)
     body = ROLE_LABEL.sub("", re.sub(r"\s+", " ", after).strip())
+    body = _preserve_emphasis(ROLE_LABEL.sub("", role.marked), body)
     return f"{label.group(0) if label else ''}{body}".strip()
 
 
@@ -1321,22 +1400,38 @@ def _title_levels(text: str) -> set[str]:
     return {aliases.get(level, level) for level in levels}
 
 
+def _preserve_emphasis(original: str, rewrite: str) -> str:
+    """Reuse template emphasis when the rewrite omits markup around the same words."""
+    if not rewrite or "**" not in original or "**" in rewrite:
+        return rewrite
+    if all(bold for _, bold in _segments(original)):
+        return f"**{rewrite}**"
+    spans = [span.strip() for span in BOLD.findall(original) if span.strip()]
+    if not spans:
+        return rewrite
+    emphasis = "|".join(re.escape(span) for span in sorted(spans, key=len, reverse=True))
+    return re.sub(rf"(?<!\w)(?:{emphasis})(?!\w)", lambda match: f"**{match.group()}**", rewrite, flags=re.IGNORECASE)
+
+
 def _section_rewrite(item: RoleTitle | RoleLine | Bullet, text: str, resume: str) -> tuple[str, str]:
     """Clean a title or summary rewrite and explain any rule it breaks."""
     if not text.strip():
         return "", ""
     if isinstance(item, RoleLine):
         after = _role_text(item, text)
-        return after, why_not(ROLE_LABEL.sub("", item.marked), ROLE_LABEL.sub("", after), resume, longer=ROLE_LONGER)
+        return after, why_not(ROLE_LABEL.sub("", item.marked), ROLE_LABEL.sub("", after), resume, longer=ROLE_LONGER, heading=item.project)
     if isinstance(item, RoleTitle):
         after = unmark(text).strip()
-        if re.search(r"[\t\r\n|•·]", after) or TYPED_BULLET.match(after):
+        headline = isinstance(item, Headline)
+        forbidden = r"[\t\r\n•·]" if headline else r"[\t\r\n|•·]"
+        if re.search(forbidden, after) or TYPED_BULLET.match(after):
             return after, "the rewrite included more than the role title"
-        if _title_levels(after) != _title_levels(item.marked) or NUMBER.findall(after) != NUMBER.findall(item.marked):
+        if _title_levels(after.partition("|")[0]) != _title_levels(item.marked.partition("|")[0]) or NUMBER.findall(after) != NUMBER.findall(item.marked):
             return after, "the rewrite changed the role's seniority or level"
     else:
-        after = _clean(text, item)
-    return after, why_not(item.marked, after, resume, longer=ROLE_LONGER)
+        after = _preserve_emphasis(item.marked, _clean(text, item))
+    # A Summary sentence can be rewritten around different facts even if none of its original bold phrases survive.
+    return after, why_not(unmark(item.marked), after, resume, longer=ROLE_LONGER, heading=isinstance(item, RoleTitle))
 
 
 def _set_section_text(item: RoleTitle | RoleLine | Bullet, text: str) -> None:
@@ -1350,6 +1445,51 @@ def _set_section_text(item: RoleTitle | RoleLine | Bullet, text: str) -> None:
 
 def plain_text(document: Any) -> str:
     return "\n".join(text for paragraph in _paragraphs(document) if (text := paragraph.text.strip()))
+
+
+def tailor_role_stacks(role: ExperienceRole, original: str, posting: str, required: list[str]) -> list[tuple[str, str]]:
+    """Reorder and trim the role's stack using its own documented tools and the target requirements."""
+    stack_rows = [row for row in role.paragraphs if STACK_LABEL.match(TYPED_BULLET.sub("", row.text).strip()) and _plain(row)]
+    if not stack_rows:
+        return []
+    work = "\n".join(row.text for row in role.paragraphs if row not in stack_rows and row._p.getparent() is not None)
+    job_skills = {_skill_key(skill) for skill in scan_experience_skills([posting])}
+    required_keys = {_skill_key(skill) for skill in required}
+    work_skills = {_skill_key(skill) for skill in scan_experience_skills([work])}
+    additions = [skill for skill in scan_experience_skills([original]) if _skill_key(skill) in job_skills & work_skills]
+
+    def rank(entry: tuple[str, str]) -> tuple[bool, bool, bool]:
+        key, item = entry
+        return (
+            key not in required_keys,
+            key not in job_skills and not _mentions_skill(posting, item),
+            key not in work_skills and not _mentions_skill(work, item),
+        )
+
+    changed = []
+    for paragraph in stack_rows:
+        line = _skill_line(paragraph)
+        before = line.bullet.text
+        label = unmark(line.lead).rstrip(" :")
+        if not line.items or not label:
+            continue
+        skills: dict[str, str] = {}
+        for name in [*line.items, *additions]:
+            item = re.sub(r"\s+", " ", name).strip().rstrip(".")
+            if item:
+                skills.setdefault(_skill_key(item), item)
+
+        ranked = sorted(skills.items(), key=rank)
+        if not ranked or all(all(rank(entry)) for entry in ranked):
+            continue
+        items = [name for _, name in ranked[:ROLE_STACK_LIMIT]]
+        if before.endswith("."):
+            items[-1] += "."
+        group = SkillGroup(label, items)
+        if group.text() != before:
+            _set_text(line.bullet, line.format_group(group))
+            changed.append((before, group.text()))
+    return changed
 
 
 # Words that make a bullet sound generic when the work did not say them: allowed only when the job's section already does.
@@ -1368,14 +1508,32 @@ AI_TELLS = (
 # A part in the work ("contributed to", "collaborated on"), and taking the lead of it: a rewrite never turns the first into the second.
 HELPED = re.compile(r"\b(?:contribut|collaborat|support|assist|helped|partner|worked (?:closely )?with)", re.IGNORECASE)
 RAN = re.compile(r"\b(?:led|lead|leading|owned|own|owning|headed|managed|drove|directed|spearheaded)\b", re.IGNORECASE)
+HEADING_DESCRIPTORS = frozenset({
+    "and", "for", "engineering", "engineer", "developer", "software", "systems", "system", "platform", "compute",
+    "infrastructure", "virtualization", "memory", "kernel", "reliability", "performance", "management", "development",
+    "testing", "automation", "validation", "operations", "architecture", "integration", "design", "workloads", "hardening",
+})
+SECURITY_EVIDENCE = re.compile(r"\b(?:security|cves?|hardening|device isolation|least privilege|access control|vulnerability triage)\b", re.IGNORECASE)
 
 
-def new_terms(after: str, resume: str, posting: str = "") -> list[str]:
+def new_terms(after: str, resume: str, posting: str = "", *, heading: bool = False) -> list[str]:
     """Check technology and product names against resume evidence, with the posting used for descriptive wording only."""
     known = unmark(resume).lower()
     text = unmark(after)
-    words = [word.strip(".-") for word in re.split(r"[\s,;:()/&]+", text) if word.strip(".-")]
-    found = [word for word in words[1:] if re.search(r"[A-Z]", word) and not _mentions_skill(known, word)]
+    found = []
+    for sentence in re.split(r"(?<=[.!?])\s+", text):
+        words = [word.strip(".-") for word in re.split(r"[\s,;:()/&|]+", sentence) if word.strip(".-")]
+        for index, word in enumerate(words):
+            if index == 0 and re.fullmatch(r"[A-Z][a-z-]+", word):
+                continue
+            if heading and word.casefold() in HEADING_DESCRIPTORS:
+                continue
+            if word.casefold() == "security" and SECURITY_EVIDENCE.search(resume):
+                continue
+            if re.fullmatch(r"[A-Z]{2,}s", word) and _mentions_skill(known, word[:-1]):
+                continue
+            if re.search(r"[A-Z]", word) and not _mentions_skill(known, word):
+                found.append(word)
     known_skills = {_skill_key(skill) for skill in scan_experience_skills([resume])}
     found += [name for name in scan_experience_skills([text]) if _skill_key(name) not in known_skills and not _mentions_skill(known, name)]
     lower = text.lower()
@@ -1387,14 +1545,16 @@ def new_terms(after: str, resume: str, posting: str = "") -> list[str]:
     return list(unique.values())
 
 
-def why_not(before: str, after: str, resume_text: str, posting: str = "", longer: float | None = None) -> str:
+def why_not(before: str, after: str, resume_text: str, posting: str = "", longer: float | None = None, *, heading: bool = False) -> str:
     """Why a rewrite cannot be used, or empty when it can. Both may carry **bold** marks. `longer` is how much longer than the
     original it may be, when not the bullets' own limit."""
     if "**" in before and "**" not in after:
         return "the rewrite dropped the bold words"
     if HELPED.search(unmark(before)) and RAN.search(unmark(after)) and not RAN.search(unmark(before)):
         return "the rewrite turned a contribution into leading or owning it"
-    if added := new_terms(after, resume_text, posting):
+    if re.search(r"\bsecurity\b", unmark(after), re.IGNORECASE) and not SECURITY_EVIDENCE.search(resume_text):
+        return "the rewrite added a security focus without supporting work in the resume"
+    if added := new_terms(after, resume_text, posting, heading=heading):
         return (
             f"the rewrite used words that are not right here: {', '.join(added)} (a technology must be somewhere in the resume, a "
             "buzzword in the resume or the posting, and AI-sounding words are not allowed)"
@@ -1546,7 +1706,7 @@ async def rewrite(
         edits = {
             key: {item["id"]: item["text"].strip() for item in answer.get(key, [])
                   if isinstance(item, dict) and isinstance(item.get("id"), int) and isinstance(item.get("text"), str)}
-            for key in ("bullets", "roles", "summaries", "titles", "projects")
+            for key in ("bullets", "roles", "summaries", "titles", "projects", "headlines")
         }
         order = [int(number) for number in answer.get("order", []) if isinstance(number, int)]
         headline = answer.get("headline")
@@ -1640,6 +1800,8 @@ async def tailor(
     reordered = 0
     final = [bullet.marked for bullet in bullets]
     summary_changed: list[tuple[str, str]] = []
+    headlines_changed: list[tuple[str, str]] = []
+    role_stacks: list[tuple[str, str]] = []
     titles_changed: list[tuple[str, str]] = []
     roles_changed: list[tuple[str, str]] = []
     projects_changed: list[tuple[str, str]] = []
@@ -1649,12 +1811,13 @@ async def tailor(
     described = bool(description.strip())
     roles = roles_of(document) if described else []
     summaries = summaries_of(document) if described else []
+    headline = headline_of(document) if described else None
     experience_roles = _experience_roles(document) if described else []
     titles = [role.title for role in experience_roles]
     project_blocks = [_project_blocks(role) for role in experience_roles]
     project_headings = [block[0] for blocks in project_blocks for block in blocks]
-    projects = [RoleLine(Bullet(p, "", p.text.strip(), _markup(p, 0)), []) for p in project_headings]
-    if described and (bullets or roles or summaries or titles or projects):
+    projects = [RoleLine(Bullet(p, "", p.text.strip(), _markup(p, 0)), [], project=True) for p in project_headings]
+    if described and (bullets or roles or summaries or titles or projects or headline):
         from aihawk.company import research_text
 
         role_evidence = {}
@@ -1668,8 +1831,11 @@ async def tailor(
             **{id(item): role_evidence.get(item.bullet.paragraph._p, resume_text) for item in [*roles, *projects]},
             **{id(item): role_evidence[item.paragraph._p] for item in titles},
         }
+        if headline is not None:
+            section_evidence[id(headline)] = f"{headline.marked}\n{resume_text}"
         found_text = research_text(research or {})
-        answer = await rewrite(client, model, marked_text(document, bullets, roles, summaries, titles, projects), description, job_title, company, found_text)
+        marked = marked_text(document, bullets, roles, summaries, titles, projects, headline)
+        answer = await rewrite(client, model, marked, description, job_title, company, found_text)
         requirements = answer.requirements
         company_view = answer.company
         report = {**answer.report, "research": research or {}}
@@ -1678,7 +1844,8 @@ async def tailor(
         section_problems: dict[int, tuple[RoleLine | RoleTitle | Bullet, list[tuple[str, str]]]] = {}
         offset = len(bullets)
         for items, proposals, changes in ((roles, answer.roles, roles_changed), (summaries, answer.summaries, summary_changed),
-                                            (titles, answer.titles, titles_changed), (projects, answer.projects, projects_changed)):
+                                            (titles, answer.titles, titles_changed), (projects, answer.projects, projects_changed),
+                                            ([headline] if headline else [], answer.headlines, headlines_changed)):
             for number, item in enumerate(items, 1):
                 before = item.marked
                 after, why = _section_rewrite(item, proposals.get(number, ""), section_evidence.get(id(item), resume_text))
@@ -1692,7 +1859,7 @@ async def tailor(
                     changes.append((before, after))
             offset += len(items)
         for at, bullet in enumerate(bullets):
-            after = _clean(answer.bullets.get(at + 1, ""), bullet)
+            after = _preserve_emphasis(bullet.marked, _clean(answer.bullets.get(at + 1, ""), bullet))
             if not after or after == bullet.marked:
                 continue
             if why := why_not(bullet.marked, after, role_evidence.get(bullet.paragraph._p, resume_text), description):
@@ -1712,7 +1879,7 @@ async def tailor(
                     kept.append((original, why or first_why))
                 continue
             at = number - 1
-            after = _clean(fixed.get(number, ""), bullets[at])
+            after = _preserve_emphasis(original, _clean(fixed.get(number, ""), bullets[at]))
             evidence = role_evidence.get(bullets[at].paragraph._p, resume_text)
             why = why_not(original, after, evidence, description) if after else first_why
             if after and after != original and not why:
@@ -1731,6 +1898,9 @@ async def tailor(
                     _set_text(bullets[slot], final[at])
         ranks = {bullet.paragraph._p: rank[at] for at, bullet in enumerate(bullets) if at in rank}
         projects_moved = sum(_promote_project(blocks, ranks) for blocks in project_blocks)
+        must_have = [str(each) for each in report.get("must_have") or requirements]
+        for role in experience_roles:
+            role_stacks.extend(tailor_role_stacks(role, role_evidence[role.title.paragraph._p], description, must_have))
     if described:
         must_have = [str(each) for each in report.get("must_have") or requirements]
         experience = work_experience_of(document, bullets)
@@ -1743,7 +1913,8 @@ async def tailor(
         raise RuntimeError("the tailored resume could not be saved as PDF")
     return Tailored(pdf, docx, pdf, plain_text(Document(str(docx))), roles_changed + projects_changed + changed, kept, requirements, resume_text, reordered,
                     company_view, report, skills=skills_changed, skills_review=skills_review, summaries=summary_changed,
-                    titles=titles_changed, roles=roles_changed, projects=projects_changed, projects_moved=projects_moved)
+                    titles=titles_changed, roles=roles_changed, projects=projects_changed, projects_moved=projects_moved,
+                    headlines=headlines_changed, role_stacks=role_stacks)
 
 
 def write_changes(path: Path, job_title: str, company: str, url: str, described: bool, result: Tailored) -> None:
@@ -1798,8 +1969,9 @@ def write_changes(path: Path, job_title: str, company: str, url: str, described:
         lines += [f"{result.reordered} bullets moved so the most relevant come first in each job.", ""]
     if result.projects_moved:
         lines += [f"{result.projects_moved} project blocks moved earlier within their roles.", ""]
-    for label, edits in (("Summary paragraphs", result.summaries), ("Role titles", result.titles), ("Role descriptions", result.roles),
-                          ("Project headings", result.projects), ("Bullets", result.changed[len(result.roles) + len(result.projects):])):
+    for label, edits in (("Professional headline", result.headlines), ("Summary paragraphs", result.summaries), ("Role titles", result.titles),
+                          ("Role descriptions", result.roles), ("Project headings", result.projects), ("Role technology stacks", result.role_stacks),
+                          ("Bullets", result.changed[len(result.roles) + len(result.projects):])):
         if edits or label == "Bullets":
             lines += [f"## {label} changed: {len(edits)}", ""]
             for before, after in edits:
