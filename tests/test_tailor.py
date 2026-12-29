@@ -739,34 +739,59 @@ def test_tailor_rewrites_italic_project_headings_and_moves_whole_blocks(tmp_path
     assert result.projects_moved == 1 and len(result.projects) == 1 and len(result.kept) == 1
 
 
-def test_skills_deduplicate_cloud_names_and_split_oversized_model_categories(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_crowded_skills_keep_key_terms_in_fewer_evenly_spaced_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     document = Document()
     document.add_heading("Skills", level=1)
-    row = document.add_paragraph(style="List Bullet")
-    row.add_run("Systems:").bold = True
-    row.add_run(" AWS EC2, Linux Kernel, NUMA")
+    templates = []
+    for heading, skills in (("Systems", "AWS EC2, Linux Kernel, NUMA"), ("Languages", "C, Rust"), ("Tools", "KVM, Git")):
+        row = document.add_paragraph(style="List Bullet")
+        row.add_run(f"{heading}:").bold = True
+        row.add_run(f" {skills}")
+        templates.append(row.paragraph_format)
+    templates[0].space_before = Pt(12)
+    templates[0].line_spacing = 1.0
+    templates[1].space_before = Pt(0)
+    templates[1].space_after = Pt(2)
+    templates[1].line_spacing = 1.2
+    templates[2].space_after = Pt(12)
+    templates[2].line_spacing = 1.5
+    document.add_heading("Education", level=1)
     overloaded = [
         "CI/CD", "Git", "Linux Kernel", "Amazon Linux", "RHEL", "DAMON", "DAMOS", "NUMA", "CXL", "HugeTLB", "THP", "CMA",
         "zswap", "Virtual Memory", "KVM", "QEMU", "Cloud Hypervisor", "EPT", "VFIO", "IOMMU", "DMA", "eBPF", "perf", "ftrace",
         "Memory Profiling", "Page Migration", "RCU", "Synchronization", "Concurrent Programming", "Kconfig", "KUnit", "kselftest",
     ]
-    experience = ["Worked with " + ", ".join(overloaded) + ".", "Ran workloads on AWS EC2 and administered EC2 instances in AWS.", "Used Rust."]
+    experience = ["Worked with " + ", ".join(overloaded) + ".", "Ran workloads on AWS EC2 and administered EC2 instances in AWS.",
+                  "Used C and Rust for Linux."]
 
     async def fake_structured(*_args):
         return {"groups": [
             {"label": "Systems Tooling & Release Automation", "items": overloaded},
             {"label": "Cloud", "items": ["AWS EC2", "AWS", "EC2"]},
+            {"label": "Programming & Scripting", "items": ["C"]},
             {"label": "Languages", "items": ["Rust"]},
         ]}
 
     monkeypatch.setattr(tailor_module, "structured", fake_structured)
-    asyncio.run(tailor_module.tailor_skills(None, "model", document, "KVM and AWS EC2", ["AWS EC2"], experience))
+    required = ["AWS EC2", "KVM", "Git", "C", "Rust", "Memory Profiling"]
+    _, report = asyncio.run(tailor_module.tailor_skills(None, "model", document, "KVM and AWS EC2", required, experience))
     rows = tailor_module.skill_lines_of(document)
     items = [item for line in rows for item in line.items]
-    assert set(items) == {*overloaded, "Amazon EC2", "Rust"}
-    assert len(items) == len(set(items))
+    assert {"Amazon EC2", "KVM", "Git", "C", "Rust", "Memory Profiling"} <= set(items)
+    assert {"AWS", "EC2", "AWS EC2", "Linux"}.isdisjoint(items)
+    assert len(items) == len(set(items)) <= tailor_module.SKILL_DISPLAY_LIMIT
+    assert len(templates) < len(rows) <= tailor_module.SKILL_GROUP_LIMIT
+    assert "Prioritized " in report
     assert all(len(line.items) <= tailor_module.SKILL_ROW_ITEMS and len(line.bullet.text) <= tailor_module.SKILL_ROW_CHARS for line in rows)
-    assert {"Memory Management", "Virtualization", "Release Automation", "Linux & Kernels"} <= {line.lead.strip("* :") for line in rows}
+    labels = [line.lead.strip("* :") for line in rows]
+    assert {"Memory Management", "Virtualization & Device I/O", "Languages & Tooling", "Linux & Kernels"} <= set(labels)
+    assert len(labels) == len(set(labels))
+    assert {"C", "Rust"} <= set(rows[labels.index("Languages & Tooling")].items)
     assert all(line.bullet.paragraph.style.name == "List Bullet" and line.bullet.paragraph.runs[0].bold for line in rows)
+    formats = [line.bullet.paragraph.paragraph_format for line in rows]
+    assert [fmt.space_before for fmt in formats] == [Pt(12), *([Pt(0)] * (len(rows) - 1))]
+    assert [fmt.space_after for fmt in formats] == [*([Pt(2)] * (len(rows) - 1)), Pt(12)]
+    assert all(fmt.line_spacing == 1.2 for fmt in formats)
+    assert document.paragraphs[-1].text == "Education"
     fallback = tailor_module.experience_skill_groups(["Amazon EC2", "CI/CD", "Git"], experience)
     assert {group.label for group in fallback} == {"Cloud", "Release Automation"}
