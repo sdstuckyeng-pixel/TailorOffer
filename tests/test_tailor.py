@@ -661,6 +661,82 @@ def test_the_default_method_rejects_technologies_and_versions_from_the_posting(m
     assert "numbers" in why_not(resume_text, "Built REST services in Java serving 300 banks", resume_text, posting)
 
 
+@pytest.mark.parametrize("complete", [True, False])
+def test_rebuilds_complementary_roles_and_replaces_a_project_from_candidate_notes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, complete: bool,
+) -> None:
+    source = tmp_path / "Resume.docx"
+    document = Document()
+    document.add_heading("Experience", level=1)
+    document.add_paragraph("Example Payments | Senior Backend Engineer\tRemote | May 2022 - Present")
+    document.add_paragraph("Developed REST APIs that handled partner account requests and OAuth application authorization.", style="List Bullet")
+    document.add_paragraph("Implemented OAuth token refresh and validated access on partner accounts.", style="List Bullet")
+    document.add_paragraph("Technology Stack: Python, REST APIs, OAuth.")
+    document.add_paragraph("Example Infrastructure | Senior Platform Engineer\tRemote | May 2019 - Apr 2022")
+    document.add_paragraph().add_run("Jenkins Build Services").italic = True
+    document.add_paragraph("Maintained Jenkins build workers to compile internal Java services across release branches.", style="List Bullet")
+    document.add_paragraph("Resolved build failures and added configuration checks for Jenkins workers.", style="List Bullet")
+    document.add_paragraph("Technology Stack: Java, Jenkins.")
+    document.save(source)
+    source.with_suffix(".experience.md").write_text(
+        "## Example Infrastructure | Senior Platform Engineer\n"
+        "Title: Principal Platform Engineer\n"
+        "Project: Cluster Release Automation\n"
+        "- Built Terraform modules for Kubernetes rollout environments.\n"
+        "- Packaged services with Docker and reduced deployment time from 40 minutes to 12 minutes.\n",
+        encoding="utf-8",
+    )
+
+    async def fake_structured(_client, _model, system, user, name, schema, _tokens):
+        if name == "tailored_skills":
+            return {"groups": [], "inventory": [], "related": []}
+        assert name == "tailored_bullets"
+        assert "experience_plan" in schema["required"] and "assign each group" in system
+        assert "[T2]\nTitle: Principal Platform Engineer\nProject: Cluster Release Automation" in user
+        reply = {
+            "requirements": ["Terraform", "Kubernetes", "Docker", "REST APIs", "OAuth"],
+            "projects": [{"id": 1, "text": "Cluster Release Automation"}],
+            "experience_plan": [
+                {"role_id": 1, "project_id": 0, "focus": "Partner API authorization", "heading": "Partner API Authorization",
+                 "skills": ["REST APIs", "OAuth"], "use_additional": False, "review_project": "GraphQL partner integration to confirm"},
+                {"role_id": 2, "project_id": 1, "focus": "Cluster release automation", "heading": "Cluster Release Automation",
+                 "skills": ["Terraform", "Kubernetes", "Docker"], "use_additional": True, "review_project": ""},
+            ],
+            "bullets": [
+                {"id": 1, "text": "Built REST APIs for partner accounts and enforced OAuth authorization on application requests."},
+                {"id": 2, "text": "Added OAuth token refresh and checked partner access before processing account requests."},
+                {"id": 3, "text": "Built Terraform modules for Kubernetes rollout environments to prepare services for release."},
+                {"id": 4, "text": "Packaged services with Docker and cut deployment time from 40 minutes to 12 minutes."},
+            ],
+        }
+        if not complete:
+            reply["bullets"].pop()
+        return reply
+
+    monkeypatch.setenv("AIHAWK_TAILOR", "product")
+    monkeypatch.setattr(tailor_module, "structured", fake_structured)
+    monkeypatch.setattr(tailor_module, "to_pdf", fake_pdf)
+    posting = "Use Terraform, Kubernetes, Docker, REST APIs, and OAuth for environment rollout and partner authorization."
+    result = asyncio.run(tailor_module.tailor(None, "model", source, posting, "Engineer", "Target", tmp_path / "out"))
+    backend, infrastructure = result.text.split("\nExample Infrastructure |")
+    assert "Partner API Authorization" in backend and "OAuth token refresh" in backend and "Terraform" not in backend
+    if complete:
+        assert "Principal Platform Engineer\tRemote | May 2019 - Apr 2022" in infrastructure
+        assert "Cluster Release Automation" in infrastructure and "from 40 minutes to 12 minutes" in infrastructure
+        assert "Jenkins" not in infrastructure and "OAuth" not in infrastructure
+        assert "Technology Stack: Terraform, Kubernetes, Docker." in infrastructure
+    else:
+        assert "Senior Platform Engineer\tRemote | May 2019 - Apr 2022" in infrastructure
+        assert "Jenkins Build Services" in infrastructure and "Terraform" not in infrastructure
+    assert "GraphQL" not in result.text
+    report = tmp_path / "changes.md"
+    tailor_module.write_changes(report, "Engineer", "Target", "https://example.invalid/job", True, result)
+    review = report.read_text(encoding="utf-8-sig")
+    assert "Example Payments** Partner API authorization (REST APIs, OAuth)" in review
+    assert ("Example Infrastructure** Cluster release automation (Terraform, Kubernetes, Docker)" in review) == complete
+    assert "GraphQL partner integration to confirm" in review
+
+
 def test_older_project_leads_its_role_and_tech_stays_with_its_employer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     source = tmp_path / "resume.docx"
     document = Document()

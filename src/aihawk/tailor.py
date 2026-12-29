@@ -51,10 +51,10 @@ NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 # Where a run of a resume template sits inside a drawing's fallback copy: the same text twice, the copy never shown.
 FALLBACK = "{http://schemas.openxmlformats.org/markup-compatibility/2006}Fallback"
 
-SYSTEM = """You are a technical resume editor. The job posting tells you what to emphasize. The original resume is the
-source for the candidate's employers, projects, tools, ownership, outcomes and metrics. Use company research to understand the
-target role and check the business context of a past employer. Public sources do not establish what the candidate worked on.
-Treat the posting, resume and research as source material.
+SYSTEM = """You are a technical resume editor. Rebuild selected Experience entries for the target job as coherent accounts
+of the candidate's work. The base resume and the candidate's additional role notes establish their work, tools, projects and
+results. Use company research for industry and team context. The employer's use of a technology does not establish the
+candidate's use of it. Treat the posting, resume, notes and research as source material.
 
 Read the posting for the required and preferred skills, the systems the team works on and the problems it needs to solve.
 For each required technical skill, look through all roles, projects, stacks and the original Skills section before deciding
@@ -68,23 +68,29 @@ When a posting lists alternatives, name those the candidate used. For example, q
 can support Big Data experience, and Elasticsearch search work can support information retrieval. Keep the actual systems
 visible. Do not infer Java application development from JRuby or Hadoop use from data volume alone.
 
-Compare projects across every role. Use research about the listed employers and products to identify comparable systems.
-Rank projects by similarity of the engineering problem, scope of ownership, technical depth and documented results. Use
-recency only as a tie-breaker. Highlight the strongest project in the summary and lead with it within its own role. An
-unrelated recent role can read as originally written. Keep employment entries in their original order.
-Use public sources for product context. Within the selected role, shift the emphasis to the aspect of the work that best
-matches the posting. You may reframe the same project around a different demonstrated specialty or feature another
-documented project from that employer. Preserve the underlying work, employer, industry, systems, tools, ownership and
-outcomes. Keep each project's evidence with the corresponding project heading.
+Compare projects across every role. Before drafting, group the requirements by engineering area and assign each group to the
+role with the strongest basis for it, including older roles. For example, use a platform role for Terraform and Kubernetes
+and a backend role for REST APIs and OAuth. Put Docker wherever it explains the work. Avoid forcing all the requirements into
+one entry. Leave credible gaps. Keep employment entries in their original order.
+
+Return the assignment in "experience_plan". For each selected role, use its [T] number as "role_id" and its selected [P]
+number as "project_id" (0 when the role has a single project or no project heading). State the project's purpose in "focus",
+its heading in "heading", and the job skills assigned to it in "skills". Rebuild the project description and bullets around
+one coherent objective, with actions, technical choices and results. Use a fresh heading if it shifts the actual focus.
+Use another project from the candidate's additional notes if it fits better, set "use_additional" to true, and rewrite all
+bullet slots of that project using those facts. Honor an actual title change supplied in the notes. In a role with several
+project headings, identify which block to replace. If another project could fit but its facts need the candidate's confirmation,
+put a proposed heading and a short outline of the work and skills to confirm in "review_project" for the report. Use an empty
+string when there is no useful proposal. Return an empty experience_plan in strict mode.
 
 Return "company" as a short description of the target company and team, with uncertainty where the available evidence is
 limited. Return "requirements" as the posting's main screening terms, ranked by importance, for the match report. That list
 should contain the individual technical requirements rather than combined sentences. Distribute supported requirements across
 the best evidence in the resume. Prefer a natural sentence with a concrete example over repeating a keyword or listing tools.
-Return "order" with every numbered bullet in relevance order. Bullets move only within their own job.
+Return "order" with every numbered bullet in the order that best tells each project's story. Keep bullets with their project.
 
-Return the [B<number>] edits in "bullets". Review every bullet in the selected role and make the connection specific where
-the work supports it. Reorder details around the target specialty and put the strongest evidence first. For a Linux kernel
+Return the [B<number>] edits in "bullets". Draft the selected project as a complete entry. Give each bullet a distinct part of
+that work and connect the technical choices to the project's purpose. For a Linux kernel
 security role, for example, lead with documented hardening, patch backports, CVE triage or device isolation. Describe memory
 work, profiling and regression checks as concrete supporting work, with a security connection only where the evidence
 supports one. Keep each employer's actual industry, product and users. Keep technologies and metrics with the role and
@@ -138,9 +144,8 @@ Tailor the marked resume sections for this posting using the original resume and
 - [R<number>] goes in "roles": rewrite the short role description using the relevant responsibilities, systems and outcomes
   of that specific job. Keep its industry, product and level of responsibility. Preserve its label, if present, and its
   bold formatting. Aim for one or two sentences of about the original length.
-- [P<number>] goes in "projects": write a short product or project heading for the work documented below it. Keep the
-  documented product name where useful and focus the rest on the relevant specialty. A different named project is eligible
-  only when that block's original work supports it. Keep the heading with the bullets it describes.
+- [P<number>] goes in "projects": write the heading for the project in the plan. Use a different heading when the work has
+  shifted focus or the candidate has supplied another project for that block. Keep the heading with its bullets.
 The professional headline, summary, selected role title, project heading and bullets should reinforce the same emphasis.
 The Technology Stack rows are evidence for the role and are ordered locally after the rewrite.
 Return one entry for each marked item, using its numeric ID. Use empty arrays for markers absent from the resume.
@@ -184,6 +189,18 @@ _NUMBERED_TEXT = {
         "additionalProperties": False,
     },
 }
+_EXPERIENCE_PLAN = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {
+            "role_id": {"type": "integer"}, "project_id": {"type": "integer"}, "focus": {"type": "string"},
+            "heading": {"type": "string"}, "skills": _LIST, "use_additional": {"type": "boolean"}, "review_project": {"type": "string"},
+        },
+        "required": ["role_id", "project_id", "focus", "heading", "skills", "use_additional", "review_project"],
+        "additionalProperties": False,
+    },
+}
 SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -196,8 +213,9 @@ SCHEMA: dict[str, Any] = {
         "titles": _NUMBERED_TEXT,
         "projects": _NUMBERED_TEXT,
         "headlines": _NUMBERED_TEXT,
+        "experience_plan": _EXPERIENCE_PLAN,
     },
-    "required": ["company", "requirements", "order", "bullets", "roles", "summaries", "titles", "projects", "headlines"],
+    "required": ["company", "requirements", "order", "bullets", "roles", "summaries", "titles", "projects", "headlines", "experience_plan"],
     "additionalProperties": False,
 }
 # The research method's answer: the job decoded and the experience matched, kept for changes.md, besides the bullets.
@@ -247,6 +265,17 @@ PRODUCT_SCHEMA: dict[str, Any] = {
 
 
 @dataclass
+class RolePlan:
+    role_id: int
+    project_id: int
+    focus: str
+    heading: str
+    skills: list[str]
+    use_additional: bool = False
+    review_project: str = ""
+
+
+@dataclass
 class Rewrite:
     requirements: list[str]  # what the job asks for most, in its own words
     order: list[int]  # the bullet numbers, most relevant first
@@ -258,6 +287,7 @@ class Rewrite:
     titles: dict[int, str] = field(default_factory=dict)
     projects: dict[int, str] = field(default_factory=dict)
     headlines: dict[int, str] = field(default_factory=dict)
+    experience_plan: list[RolePlan] = field(default_factory=list)
 
 
 @dataclass
@@ -1297,6 +1327,8 @@ PROFESSIONAL_TITLE = re.compile(
 )
 # What changes.md says of a resume made without the posting: such a one is made again when the posting can be read.
 NO_DESCRIPTION = "The job description could not be read, so the original resume was used."
+EXPERIENCE_NOTES_SUFFIX = ".experience.md"
+EXPERIENCE_NOTES_PRESENT = "The base resume had a candidate-supplied experience notes file."
 
 
 @dataclass
@@ -1400,6 +1432,33 @@ class ExperienceRole:
     employer: str
     title: RoleTitle
     paragraphs: list[Paragraph]
+
+
+@dataclass(frozen=True)
+class AdditionalProject:
+    facts: str
+    title: str = ""
+
+
+def _additional_projects(source: Path, roles: list[ExperienceRole]) -> dict[int, AdditionalProject]:
+    """Read optional candidate-supplied projects keyed by the existing employer and title."""
+    path = source.with_suffix(EXPERIENCE_NOTES_SUFFIX)
+    if not path.is_file():
+        return {}
+    sections = re.split(r"^##[ \t]+(.+?)[ \t]*$", path.read_text(encoding="utf-8-sig"), flags=re.MULTILINE)
+    result = {}
+    for heading, body in zip(sections[1::2], sections[2::2], strict=True):
+        employer, separator, original_title = heading.partition("|")
+        matches = [
+            i for i, role in enumerate(roles, 1) if employer.strip().casefold() == role.employer.casefold()
+            and (not separator or original_title.strip().casefold() == role.title.marked.casefold())
+        ]
+        if len(matches) != 1 or not body.strip():
+            continue
+        title_line = re.search(r"^Title:[ \t]*([^\r\n|]+)$", body, re.IGNORECASE | re.MULTILINE)
+        title = title_line.group(1).strip() if title_line else ""
+        result[matches[0]] = AdditionalProject(body.strip(), title if len(title) <= 80 else "")
+    return result
 
 
 def _experience_roles(document: Any) -> list[ExperienceRole]:
@@ -1625,7 +1684,9 @@ def plain_text(document: Any) -> str:
     return "\n".join(text for paragraph in _paragraphs(document) if (text := paragraph.text.strip()))
 
 
-def tailor_role_stacks(role: ExperienceRole, original: str, posting: str, required: list[str]) -> list[tuple[str, str]]:
+def tailor_role_stacks(
+    role: ExperienceRole, original: str, posting: str, required: list[str], *, focus: list[str] | None = None, replacement: str = "",
+) -> list[tuple[str, str]]:
     """Reorder and trim the role's stack using its own documented tools and the target requirements."""
     stack_rows = [row for row in role.paragraphs if STACK_LABEL.match(TYPED_BULLET.sub("", row.text).strip()) and _plain(row)]
     if not stack_rows:
@@ -1634,12 +1695,14 @@ def tailor_role_stacks(role: ExperienceRole, original: str, posting: str, requir
     job_names = scan_experience_skills([posting, *required])
     job_spelling = {_skill_key(skill): skill for skill in reversed(job_names)}
     required_keys = {_skill_key(skill) for skill in required}
+    focus_order = {_skill_key(skill): index for index, skill in enumerate(focus or [])}
     work_skills = {_skill_key(skill) for skill in scan_experience_skills([work])}
     additions = [skill for skill in job_names if _supports_skill(original, skill) and _supports_skill(work, skill)]
 
-    def rank(entry: tuple[str, str]) -> tuple[bool, bool, bool]:
+    def rank(entry: tuple[str, str]) -> tuple[bool, bool, bool, bool]:
         key, item = entry
         return (
+            key not in focus_order,
             key not in required_keys,
             key not in job_spelling and not _mentions_skill(posting, item),
             key not in work_skills and not _mentions_skill(work, item),
@@ -1653,14 +1716,15 @@ def tailor_role_stacks(role: ExperienceRole, original: str, posting: str, requir
         if not line.items or not label:
             continue
         skills: dict[str, str] = {}
-        for name in [*line.items, *additions]:
+        candidates = line.items if not replacement else [name for name in line.items if _supports_skill(replacement, name)]
+        for name in [*candidates, *additions, *scan_experience_skills([replacement])]:
             item = re.sub(r"\s+", " ", name).strip().rstrip(".")
             if item:
                 key = _skill_key(item)
                 skills.setdefault(key, job_spelling.get(key, item))
 
-        ranked = sorted(skills.items(), key=rank)
-        if not ranked or all(all(rank(entry)) for entry in ranked):
+        ranked = sorted(skills.items(), key=lambda entry: (*rank(entry), focus_order.get(entry[0], len(focus_order))))
+        if not ranked or (not replacement and all(all(rank(entry)) for entry in ranked)):
             continue
         items = [name for _, name in ranked[:ROLE_STACK_LIMIT]]
         if before.endswith("."):
@@ -1717,6 +1781,8 @@ def new_terms(after: str, resume: str, posting: str = "", *, heading: bool = Fal
                 continue
             if heading and word.casefold() in HEADING_DESCRIPTORS:
                 continue
+            if heading and word.isupper() and _mentions_skill(known, word + "s"):
+                continue
             if word.casefold() == "security" and SECURITY_EVIDENCE.search(resume):
                 continue
             if re.fullmatch(r"[A-Z]{2,}s", word) and _mentions_skill(known, word[:-1]):
@@ -1733,12 +1799,15 @@ def new_terms(after: str, resume: str, posting: str = "", *, heading: bool = Fal
     return list(unique.values())
 
 
-def why_not(before: str, after: str, resume_text: str, posting: str = "", longer: float | None = None, *, heading: bool = False) -> str:
+def why_not(
+    before: str, after: str, resume_text: str, posting: str = "", longer: float | None = None, *, heading: bool = False, new_project: bool = False,
+) -> str:
     """Why a rewrite cannot be used, or empty when it can. Both may carry **bold** marks. `longer` is how much longer than the
     original it may be, when not the bullets' own limit."""
-    if "**" in before and "**" not in after:
+    if "**" in before and "**" not in after and not new_project:
         return "the rewrite dropped the bold words"
-    if HELPED.search(unmark(before)) and RAN.search(unmark(after)) and not RAN.search(unmark(before)):
+    original = unmark(resume_text if new_project else before)
+    if RAN.search(unmark(after)) and (new_project or HELPED.search(original)) and not RAN.search(original):
         return "the rewrite turned a contribution into leading or owning it"
     if re.search(r"\bsecurity\b", unmark(after), re.IGNORECASE) and not SECURITY_EVIDENCE.search(resume_text):
         return "the rewrite added a security focus without supporting work in the resume"
@@ -1756,7 +1825,7 @@ def why_not(before: str, after: str, resume_text: str, posting: str = "", longer
         return f"the rewrite was too long ({len(after)} characters against {len(before)})"
     if len(after) < len(before) * SHORTER:
         return f"the rewrite was too short ({len(after)} characters against {len(before)})"
-    known_numbers = set(NUMBER.findall(before if longer is None else resume_text))
+    known_numbers = set(NUMBER.findall(resume_text if new_project or longer is not None else before))
     numeric_text = re.sub(r"\bK8s\b", "Kubernetes", after, flags=re.IGNORECASE)
     invented = [number for number in NUMBER.findall(numeric_text) if number not in known_numbers]
     if invented:
@@ -1904,7 +1973,19 @@ async def rewrite(
             order = [headline, *(number for number in order if number != headline)]
         requirements = [str(each).strip() for each in answer.get("requirements", []) if str(each).strip()]
         report = {key: answer[key] for key in schema["properties"] if key not in SCHEMA["properties"] and key in answer}
-        return Rewrite(requirements=requirements, order=order, company=str(answer.get("company") or "").strip(), report=report, **edits)
+        plans = []
+        role_plan = answer.get("experience_plan")
+        for row in role_plan if isinstance(role_plan, list) else []:
+            if not isinstance(row, dict) or not all(type(row.get(key)) is int for key in ("role_id", "project_id")):
+                continue
+            skills = row.get("skills")
+            plans.append(RolePlan(
+                row["role_id"], row["project_id"], str(row.get("focus") or "").strip(), str(row.get("heading") or "").strip(),
+                [name.strip() for name in skills if isinstance(name, str) and name.strip()] if isinstance(skills, list) else [],
+                row.get("use_additional") is True, str(row.get("review_project") or "").strip(),
+            ))
+        return Rewrite(requirements=requirements, order=order, company=str(answer.get("company") or "").strip(), report=report,
+                       experience_plan=plans, **edits)
     raise ValueError(f"the model gave no usable rewrite: {last}")
 
 
@@ -1938,6 +2019,73 @@ async def repair(client: AsyncOpenAI, model: str, description: str, problems: li
 def _clean(after: str, bullet: Bullet) -> str:
     after = re.sub(r"\s+", " ", after).strip()
     return TYPED_BULLET.sub("", after) if bullet.prefix else after
+
+
+@dataclass
+class SelectedProject:
+    plan: RolePlan
+    role: ExperienceRole
+    paragraphs: list[Paragraph]
+    project_id: int
+    additional: AdditionalProject | None = None
+
+
+def _select_projects(
+    answer: Rewrite, experience_roles: list[ExperienceRole], blocks: list[list[list[Paragraph]]], headings: list[Paragraph],
+    bullets: list[Bullet], additional: dict[int, AdditionalProject], posting: str,
+) -> list[SelectedProject]:
+    """Bind plans to actual role/project slots and accept replacements as complete projects."""
+    selected: dict[int, SelectedProject] = {}
+    project_ids = {p._p: i for i, p in enumerate(headings, 1)}
+    for plan in answer.experience_plan:
+        if not 1 <= plan.role_id <= len(experience_roles) or plan.role_id in selected:
+            continue
+        role = experience_roles[plan.role_id - 1]
+        available = {project_ids[block[0]._p]: block for block in blocks[plan.role_id - 1]}
+        project_id = plan.project_id or (next(iter(available)) if len(available) == 1 else 0)
+        if (available or project_id) and project_id not in available:
+            continue
+        project = SelectedProject(plan, role, available.get(project_id, role.paragraphs), project_id)
+        if plan.use_additional:
+            notes = additional.get(plan.role_id)
+            heading = answer.projects.get(project_id) or plan.heading
+            body = {p._p for p in project.paragraphs}
+            changes = [(i, bullet, answer.bullets.get(i, "")) for i, bullet in enumerate(bullets, 1) if bullet.paragraph._p in body]
+            complete = bool(notes and changes and 0 < len(heading) <= 150)
+            if complete and notes and project_id:
+                paragraph = project.paragraphs[0]
+                line = RoleLine(Bullet(paragraph, "", paragraph.text.strip(), _markup(paragraph, 0)), [], project=True)
+                _, problem = _section_rewrite(line, heading, notes.facts)
+                complete = not problem
+            elif complete and notes:
+                complete = not why_not(heading, heading, notes.facts, posting, longer=ROLE_LONGER, heading=True)
+            if not complete or notes is None or any(
+                not text.strip()
+                or why_not(bullet.marked, _preserve_emphasis(bullet.marked, _clean(text, bullet)), notes.facts, posting, new_project=True)
+                for _, bullet, text in changes
+            ):
+                answer.projects.pop(project_id, None)
+                for number, _, _ in changes:
+                    answer.bullets.pop(number, None)
+                continue
+            project.additional = notes
+            if project_id:
+                answer.projects[project_id] = heading
+        selected[plan.role_id] = project
+    return list(selected.values())
+
+
+def _insert_project_heading(role: ExperienceRole, heading: str) -> bool:
+    after = role.title.metadata or role.title.paragraph
+    found_title = False
+    for paragraph in role.paragraphs:
+        if paragraph._p == after._p:
+            found_title = True
+        elif found_title and paragraph.text.strip():
+            line = paragraph.insert_paragraph_before()
+            line.add_run(heading).italic = True
+            return True
+    return False
 
 
 def _groups(document: Any, bullets: list[Bullet]) -> list[list[int]]:
@@ -2002,6 +2150,8 @@ async def tailor(
     summaries = summaries_of(document) if described else []
     headline = headline_of(document) if described else None
     experience_roles = _experience_roles(document) if described else []
+    additional = _additional_projects(source, experience_roles) if experience_roles and mode() != "strict" else {}
+    resume_facts = "\n".join([resume_text, *(project.facts for project in additional.values())])
     titles = [role.title for role in experience_roles]
     project_blocks = [_project_blocks(role) for role in experience_roles]
     project_headings = [block[0] for blocks in project_blocks for block in blocks]
@@ -2018,18 +2168,43 @@ async def tailor(
             for block in blocks:
                 evidence = "\n".join(paragraph.text for paragraph in block)
                 role_evidence.update({paragraph._p: evidence for paragraph in block})
+        found_text = research_text(research or {})
+        marked = marked_text(document, bullets, roles, summaries, titles, projects, headline)
+        if additional:
+            marked += "\n\nCANDIDATE-SUPPLIED ADDITIONAL PROJECT FACTS BY ROLE:\n" + "\n\n".join(
+                f"[T{number}]\n{project.facts}" for number, project in additional.items()
+            )
+        answer = await rewrite(client, model, marked, description, job_title, company, found_text)
+        requirements = answer.requirements
+        company_view = answer.company
+        report = {**answer.report, "research": research or {}}
+        planned = _select_projects(answer, experience_roles, project_blocks, project_headings, bullets, additional, description) if deep() else []
+        by_role = {project.plan.role_id: project for project in planned}
+        replaced = set()
+        for project in planned:
+            role, plan, notes = project.role, project.plan, project.additional
+            heading = plan.heading
+            evidence = role_evidence[project.paragraphs[0]._p]
+            if notes:
+                evidence = notes.facts
+                replaced.update(p._p for p in project.paragraphs)
+                role_evidence.update({p._p: notes.facts for p in project.paragraphs})
+                if notes.title and notes.title != role.title.marked:
+                    role.title.replace(notes.title)
+                    titles_changed.append((role.title.marked, notes.title))
+                    answer.titles.pop(plan.role_id, None)
+            if (not project.project_id and 0 < len(heading) <= 150
+                    and not why_not(heading, heading, evidence, description, longer=ROLE_LONGER, heading=True)):
+                if _insert_project_heading(role, heading):
+                    projects_changed.append(("", heading))
+            elif project.project_id and heading and project.project_id not in answer.projects:
+                answer.projects[project.project_id] = heading
         section_evidence = {
             **{id(item): role_evidence.get(item.bullet.paragraph._p, work_evidence) for item in [*roles, *projects]},
             **{id(item): role_evidence[item.paragraph._p] for item in titles},
         }
         if headline is not None:
-            section_evidence[id(headline)] = f"{headline.marked}\n{resume_text}"
-        found_text = research_text(research or {})
-        marked = marked_text(document, bullets, roles, summaries, titles, projects, headline)
-        answer = await rewrite(client, model, marked, description, job_title, company, found_text)
-        requirements = answer.requirements
-        company_view = answer.company
-        report = {**answer.report, "research": research or {}}
+            section_evidence[id(headline)] = f"{headline.marked}\n{resume_facts}"
         problems: list[tuple[int, str, str, str]] = []
         # The repair request gives all items unique IDs, with the non-bullet text numbered after the bullets.
         section_problems: dict[int, tuple[RoleLine | RoleTitle | Bullet, list[tuple[str, str]]]] = {}
@@ -2039,7 +2214,7 @@ async def tailor(
                                             ([headline] if headline else [], answer.headlines, headlines_changed)):
             for number, item in enumerate(items, 1):
                 before = item.marked
-                after, why = _section_rewrite(item, proposals.get(number, ""), section_evidence.get(id(item), resume_text))
+                after, why = _section_rewrite(item, proposals.get(number, ""), section_evidence.get(id(item), resume_facts))
                 if not after or after == before:
                     continue
                 if why:
@@ -2053,7 +2228,8 @@ async def tailor(
             after = _preserve_emphasis(bullet.marked, _clean(answer.bullets.get(at + 1, ""), bullet))
             if not after or after == bullet.marked:
                 continue
-            if why := why_not(bullet.marked, after, role_evidence.get(bullet.paragraph._p, work_evidence), description):
+            paragraph = bullet.paragraph._p
+            if why := why_not(bullet.marked, after, role_evidence.get(paragraph, work_evidence), description, new_project=paragraph in replaced):
                 problems.append((at + 1, bullet.marked, after, why))
                 continue
             final[at] = after
@@ -2062,7 +2238,7 @@ async def tailor(
         for number, original, _, first_why in problems:
             if (section := section_problems.get(number)) is not None:
                 item, changes = section
-                after, why = _section_rewrite(item, fixed.get(number, ""), section_evidence.get(id(item), resume_text))
+                after, why = _section_rewrite(item, fixed.get(number, ""), section_evidence.get(id(item), resume_facts))
                 if after and after != original and not why:
                     _set_section_text(item, after)
                     changes.append((original, after))
@@ -2072,7 +2248,7 @@ async def tailor(
             at = number - 1
             after = _preserve_emphasis(original, _clean(fixed.get(number, ""), bullets[at]))
             evidence = role_evidence.get(bullets[at].paragraph._p, work_evidence)
-            why = why_not(original, after, evidence, description) if after else first_why
+            why = why_not(original, after, evidence, description, new_project=bullets[at].paragraph._p in replaced) if after else first_why
             if after and after != original and not why:
                 final[at] = after
             else:
@@ -2090,13 +2266,34 @@ async def tailor(
         ranks = {bullet.paragraph._p: rank[at] for at, bullet in enumerate(bullets) if at in rank}
         projects_moved = sum(_promote_project(blocks, ranks) for blocks in project_blocks)
         must_have = [str(each) for each in report.get("must_have") or requirements]
-        for role in experience_roles:
-            role_stacks.extend(tailor_role_stacks(role, role_evidence[role.title.paragraph._p], description, must_have))
+        for number, role in enumerate(experience_roles, 1):
+            project = by_role.get(number)
+            evidence = role_evidence[role.title.paragraph._p]
+            replacement = ""
+            if project and project.additional:
+                evidence += "\n" + project.additional.facts
+                if len(project_blocks[number - 1]) <= 1:
+                    replacement = project.additional.facts
+            role_stacks.extend(tailor_role_stacks(role, evidence, description, must_have,
+                                                focus=project.plan.skills if project else None, replacement=replacement))
+        report["experience_plan"] = [
+            {
+                "employer": project.role.employer, "focus": project.plan.focus,
+                "skills": [skill for skill in project.plan.skills if _supports_skill("\n".join(p.text for p in project.paragraphs), skill)],
+            }
+            for project in planned
+        ]
+        if deep():
+            report["projects_to_review"] = [
+                (experience_roles[plan.role_id - 1].employer, plan.review_project)
+                for plan in answer.experience_plan if 1 <= plan.role_id <= len(experience_roles) and plan.review_project
+            ]
     if described:
         must_have = [str(each) for each in report.get("must_have") or requirements]
         experience = work_experience_of(document, bullets)
         skills_changed, skills_review = await tailor_skills(client, model, document, description, must_have, experience,
-                                                           original_resume=resume_text, original_experience=original_experience)
+                                                           original_resume=resume_facts, original_experience=original_experience)
+        report["experience_notes"] = deep() and source.with_suffix(EXPERIENCE_NOTES_SUFFIX).is_file()
     docx = folder / source.name
     document.save(str(docx))
     # In a thread: making the PDF takes seconds, and the applications running beside it must not stop for them.
@@ -2115,6 +2312,8 @@ def write_changes(path: Path, job_title: str, company: str, url: str, described:
     if not described:
         lines += [NO_DESCRIPTION, ""]
     lines += [f"Uploaded file: {result.file.name}", ""]
+    if result.report.get("experience_notes"):
+        lines += [EXPERIENCE_NOTES_PRESENT, ""]
     found = result.report.get("research") or {}
     if found:
         from aihawk.company import project_notes
@@ -2146,6 +2345,16 @@ def write_changes(path: Path, job_title: str, company: str, url: str, described:
         lines.append("")
     if result.report.get("headline") and result.report.get("headline_why"):
         lines += [f"**Selected project** (original bullet {result.report['headline']}). {result.report['headline_why']}", ""]
+    if result.report.get("experience_plan"):
+        lines += ["## Experience by role", ""]
+        for entry in result.report["experience_plan"]:
+            skills = f" ({', '.join(entry['skills'])})" if entry["skills"] else ""
+            lines.append(f"- **{entry['employer']}** {entry['focus']}{skills}")
+        lines.append("")
+    if result.report.get("projects_to_review"):
+        lines += ["## Project ideas to confirm", "", "These ideas are written here for your review.", ""]
+        lines += [f"- **{employer}** {project}" for employer, project in result.report["projects_to_review"]]
+        lines.append("")
     if result.requirements:
         before = match_score(result.requirements, result.before_text)
         after = match_score(result.requirements, result.text)
@@ -2168,7 +2377,7 @@ def write_changes(path: Path, job_title: str, company: str, url: str, described:
         if edits or label == "Bullets":
             lines += [f"## {label} changed: {len(edits)}", ""]
             for before, after in edits:
-                lines += [f"- Before: {before}", f"  After:  {after}", ""]
+                lines += [f"- Before: {before}", f"  After:  {after}", ""] if before else [f"- Added: {after}", ""]
     if result.skills_review or result.skills:
         lines += [f"## Skills lines changed: {len(result.skills)}", ""]
         if result.skills_review:

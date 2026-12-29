@@ -49,7 +49,19 @@ from aihawk.describe import describe
 from aihawk.liveness import posting_is_closed
 from aihawk.llm import ACCOUNT_CAUSES, SPEND, explain, for_job, refused
 from aihawk.store import SUBMITTED
-from aihawk.tailor import NO_DESCRIPTION, Tailored, find_resume, match_score, pdf_maker, plain_text, research_context, tailor, write_changes
+from aihawk.tailor import (
+    EXPERIENCE_NOTES_PRESENT,
+    EXPERIENCE_NOTES_SUFFIX,
+    NO_DESCRIPTION,
+    Tailored,
+    find_resume,
+    match_score,
+    pdf_maker,
+    plain_text,
+    research_context,
+    tailor,
+    write_changes,
+)
 from aihawk.tailor import mode as tailor_mode
 
 MAILBOXES = ("gmail", "outlook")
@@ -248,11 +260,13 @@ class Runner:
         changes = folder / "changes.md"
         if self.as_is:
             return not self.fresh and pdf.is_file() and changes.is_file() and pdf.stat().st_mtime >= self.resume.stat().st_mtime
-        return (
-            not self.fresh and pdf.is_file() and docx.is_file() and changes.is_file()
-            and pdf.stat().st_mtime > self.resume.stat().st_mtime
-            and NO_DESCRIPTION not in changes.read_text(encoding="utf-8", errors="replace")
-        )
+        if self.fresh or not (pdf.is_file() and docx.is_file() and changes.is_file()):
+            return False
+        notes = self.resume.with_suffix(EXPERIENCE_NOTES_SUFFIX)
+        has_notes = tailor_mode() != "strict" and notes.is_file()
+        latest_source = max(self.resume.stat().st_mtime, notes.stat().st_mtime if has_notes else 0)
+        report = changes.read_text(encoding="utf-8", errors="replace")
+        return pdf.stat().st_mtime > latest_source and NO_DESCRIPTION not in report and (EXPERIENCE_NOTES_PRESENT in report) == has_notes
 
     async def reuse(self, number: int, job: Job, folder: Path) -> Ready:
         say = self.report.line

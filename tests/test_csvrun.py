@@ -273,6 +273,27 @@ def test_a_job_tailored_before_opens_at_once_even_under_another_number(tmp_path:
     assert ready.file == folder / "cv.pdf" and not ready.skip
 
 
+def test_cached_resume_is_refreshed_when_experience_notes_change(tmp_path: Path, monkeypatch: Any) -> None:
+    import os
+
+    from aihawk.tailor import EXPERIENCE_NOTES_PRESENT
+
+    monkeypatch.setenv("AIHAWK_TAILOR", "product")
+    folder = tailored_folder(tmp_path, "001 acme - Engineer")
+    base = tmp_path / "cv.docx"
+    runner = Runner(tmp_path, Session([], tmp_path, {}), base, [], Recorder(), tailor_only=True)
+    assert runner.tailored_before(folder)
+
+    notes = base.with_suffix(".experience.md")
+    notes.write_text("## Acme\nProject: API migration\n", encoding="utf-8")
+    assert not runner.tailored_before(folder)
+    (folder / "changes.md").write_text(EXPERIENCE_NOTES_PRESENT, encoding="utf-8")
+    os.utime(notes, (1_000_001, 1_000_001))
+    assert runner.tailored_before(folder)
+    notes.unlink()
+    assert not runner.tailored_before(folder)
+
+
 def test_a_job_never_tailored_gets_a_folder_with_its_number_now(tmp_path: Path) -> None:
     tailored_folder(tmp_path, "005 other - Engineer")
     jobs = [job("acme")]
