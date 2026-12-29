@@ -24,7 +24,7 @@ Jobs that miss a requirement stay in the Jobright feed. A filtered saved list sh
 
 ## Technical skills in tailored resumes
 
-The tailor checks every role for the posting's technical requirements and can use equivalent terms or name capabilities demonstrated by the original work. For example, it can spell out Kubernetes experience from work on Amazon EKS and name CI/CD when the role describes automated builds and deployments. Add tools you have used to your base resume's Skills section to include them when relevant. Describe the work in the associated role if you want the tool credited to that role. The `changes.md` report lists the matched requirements and shows the revised text.
+The tailor prioritizes the posting's requirements while carrying forward technical skills from the base resume's Skills section and original experience. A broader base Skills section gets more room within the compact layout. The tailor may add a **Familiarity** row for related tools or practices, with the basis for each new suggestion in `changes.md`. List tools you have used in your base Skills section and describe the associated work if you want a tool credited to a specific role. Strict mode builds Skills from the final experience and skips new Familiarity suggestions.
 
 ## Your answers
 

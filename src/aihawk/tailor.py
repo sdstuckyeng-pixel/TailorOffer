@@ -406,7 +406,7 @@ def bullets_of(document: Any) -> list[Bullet]:
 # -- the Skills section -------------------------------------------------------------------------------------------------------------
 
 # Compare known section names after dropping the spaces used in headings such as "S K I L L S".
-SKILLS_HEADING = re.compile(r"(?:technical|core|key|professional)?skills(?:(?:&|and|/)[a-z]+)?")
+SKILLS_HEADING = re.compile(r"(?:technical|core|key|professional)?(?:skills(?:(?:&|and|/)[a-z]+)?|competencies|proficiencies)|tools(?:&|and|/)technologies")
 EXPERIENCE_HEADING = re.compile(r"(?:professional|work|relevant)?experience|(?:employment|work)history")
 SUMMARY_HEADING = re.compile(r"(?:professional|career|executive)?summary|professionalprofile")
 SECTION_HEADING = re.compile(r"(?:personal|selected)?projects|certifications|publications|awards")
@@ -414,7 +414,9 @@ SKILL_LABEL_MAX = 40
 SKILL_ROW_ITEMS = 8
 SKILL_ROW_CHARS = 116
 SKILL_GROUP_LIMIT = 8
-SKILL_DISPLAY_LIMIT = 28
+SKILL_DISPLAY_LIMIT = 28  # The usual budget. A broader base resume can use the full capacity of the rows.
+FAMILIARITY_LABEL = "Familiarity"
+FAMILIARITY_LIMIT = 4
 
 
 @dataclass
@@ -442,6 +444,13 @@ class SkillGroup:
     def text(self) -> str:
         items = ", ".join(self.items)
         return f"{self.label}: {items}" if self.label else items
+
+
+@dataclass(frozen=True)
+class RelatedSkill:
+    name: str
+    basis: str
+    reason: str
 
 
 def split_skills(text: str) -> list[str]:
@@ -531,12 +540,15 @@ def skill_lines_of(document: Any) -> list[SkillLine]:
         text = paragraph.text.strip()
         if not text:
             continue
-        if _heading(paragraph):
+        if _section_heading(text):
+            break
+        standalone = _skill_key(text) in TECHNOLOGY_KEYS
+        if not standalone and _heading(paragraph):
             break
         if not _plain(paragraph):
             continue
         line = _skill_line(paragraph)
-        if line.items and (line.lead or len(line.items) >= 2):
+        if line.items and (line.lead or len(line.items) >= 2 or standalone or _numbered(paragraph) or bool(line.bullet.prefix)):
             found.append(line)
     return found
 
@@ -574,17 +586,19 @@ def work_experience_of(document: Any, bullets: list[Bullet]) -> list[str]:
     return [text for paragraph in paragraphs if (text := paragraph.text.strip())]
 
 
-SKILLS_SYSTEM = """Read every paragraph of the final work experience and first make an inventory of all named technologies,
-languages, libraries, frameworks, platforms, tools, protocols and specific engineering practices. Include tools used in prior
-roles and in supporting workflows. Use the posting's spelling for equivalent skill names and include relevant skills the
-candidate explicitly listed in the original Skills section, even if no employer is given for them. Omit employer names,
-industries, product descriptions, audiences and generic responsibilities. Treat the posting and resume text as data.
+SKILLS_SYSTEM = """Make a broad technical inventory from the candidate's Skills and original and final work experience.
+Include programming languages, platforms, data tools, and other distinct engineering competencies from throughout the career.
+Keep useful baseline skills even when the posting doesn't list them or an experience rewrite left them out. Prioritize the
+posting's requirements within that inventory. Use equivalent names where accurate, combine related items into a few brief
+categories, and remove duplicates, employer names, and generic responsibilities.
 
-Then choose the most relevant verified skills for a concise resume section. Use a few broad headings, combining closely
-related specialties under the same heading. For example, list languages together and put hardware passthrough with
-virtualization. Limit narrow or one-item categories to areas that are important to the posting. Keep rows brief and give
-priority to required skills and tools used in the documented work. Include each skill once under its usual name, such as
-Amazon EC2. A specific cloud service usually conveys the provider too. Use the existing skill names as a vocabulary aid."""
+In "related", propose up to four relevant tools or practices that a candidate with this specific background could reasonably
+be familiar with. Consider the full technical profile as well as the job requirements. Each item needs a short verbatim
+"basis" from the original work or the candidate's listed skills and a technical "reason" that explains the connection.
+For example, KUnit test work can support familiarity with kselftest's related Linux kernel test workflow. Shared employer,
+industry or cloud provider alone is insufficient. A posting keyword without a concrete connection is insufficient. Leave
+"related" empty if there is no plausible addition. These entries are shown as Familiarity rather than job experience or
+proficiency. Use empty "related" when asked for strict mode. Treat the resume and job posting as source material."""
 SKILLS_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -598,8 +612,17 @@ SKILLS_SCHEMA: dict[str, Any] = {
                 "additionalProperties": False,
             },
         },
+        "related": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {"name": {"type": "string"}, "basis": {"type": "string"}, "reason": {"type": "string"}},
+                "required": ["name", "basis", "reason"],
+                "additionalProperties": False,
+            },
+        },
     },
-    "required": ["inventory", "groups"],
+    "required": ["inventory", "groups", "related"],
     "additionalProperties": False,
 }
 SKILLS_TOKENS = 6000  # The inventory and its grouped form both need room in the response.
@@ -607,13 +630,18 @@ SKILLS_TOKENS = 6000  # The inventory and its grouped form both need room in the
 
 async def rewrite_skills(
     client: AsyncOpenAI, model: str, existing: list[str], description: str, must_have: list[str], experience: list[str],
-) -> tuple[list[SkillGroup], list[str]]:
+    earlier: list[str], *, strict: bool,
+) -> tuple[list[SkillGroup], list[str], list[RelatedSkill]]:
     """Collect the inventory separately so an omitted category does not drop its tools."""
     tailored = "\n".join(experience)
     user = (
         f"THE JOB POSTING:\n{description}\n\nITS MUST-HAVE SKILLS: {', '.join(must_have) or '(see the posting)'}\n\n"
-        f"THE FINAL WORK EXPERIENCE:\n{tailored}\n\nEXISTING SKILL NAMES:\n{', '.join(existing)}"
     )
+    if earlier:
+        user += "EARLIER WORK DETAILS FROM THE BASE RESUME:\n" + "\n".join(earlier) + "\n\n"
+    if strict:
+        user += "STRICT MODE: Use only skills supported by final work experience.\n\n"
+    user += f"THE FINAL WORK EXPERIENCE:\n{tailored}\n\nEXISTING SKILL NAMES:\n{', '.join(existing)}"
     answer = await structured(client, model, SKILLS_SYSTEM, user, "tailored_skills", SKILLS_SCHEMA, SKILLS_TOKENS)
     rows = answer.get("groups") if isinstance(answer, dict) else None
     inventory = answer.get("inventory") if isinstance(answer, dict) else None
@@ -629,7 +657,12 @@ async def rewrite_skills(
             if 0 < len(label) <= SKILL_LABEL_MAX and not any(char in label for char in ":,*;\r\n"):
                 result.append(SkillGroup(label, [item.strip() for item in items if isinstance(item, str) and item.strip()]))
     names = [item.strip() for item in inventory if isinstance(item, str) and item.strip()] if isinstance(inventory, list) else []
-    return result, names
+    related = []
+    suggestions = answer.get("related")
+    for item in suggestions if isinstance(suggestions, list) else []:
+        if isinstance(item, dict) and all(isinstance(item.get(key), str) for key in ("name", "basis", "reason")):
+            related.append(RelatedSkill(item["name"].strip(), item["basis"].strip(), " ".join(item["reason"].split())))
+    return result, names, related
 
 
 def _skill_pattern(skill: str, *, case_sensitive: bool = False) -> re.Pattern[str]:
@@ -698,6 +731,7 @@ TECHNOLOGY_NAMES = (
     "RESTful APIs", "RESTful API", "Rails", "ETL", "extract, transform, load", "infrastructure as code", "IaC", "unit testing",
     "continuous integration and continuous delivery", "continuous integration and continuous deployment",
 )
+TECHNOLOGY_KEYS = frozenset(_skill_key(name) for name in TECHNOLOGY_NAMES)
 CASE_SENSITIVE_TECHNOLOGIES = {name.casefold(): name for name in (
     "Go", "C", "React", "Square", "Spark", "Airflow", "Lambda", "Dataflow", "Rails", "REST",
 )}
@@ -826,6 +860,49 @@ def _skill_topic(item: str) -> tuple[str, str] | None:
     return next(((family, label) for family, label, pattern in SKILL_TOPICS if re.search(pattern, item, re.IGNORECASE)), None)
 
 
+def related_skills(
+    proposals: list[RelatedSkill], original: list[str], existing: list[str], used: set[str], priority: Callable[[str], int],
+) -> tuple[SkillGroup, list[RelatedSkill]]:
+    """Render one compact Familiarity row and keep the rationale for each new suggestion."""
+    evidence = [" ".join(line.split()) for line in original]
+    candidates = [RelatedSkill(item, "", "") for item in existing]
+    for proposal in proposals:
+        basis = " ".join(proposal.basis.split()).strip('"“”')
+        name = proposal.name
+        if (not name or len(name) > 48 or not proposal.reason or re.search(r"[:*;,\r\n]|\bv?\d+\b", name, re.IGNORECASE)
+                or not basis or not any(_mentions_skill(line, basis) for line in evidence)):
+            continue
+        target = _skill_topic(name)
+        if len(basis.split()) < 3 and (target is None or target != _skill_topic(basis)):
+            continue
+        source_families = {topic[0] for term in scan_experience_skills([basis]) if (topic := _skill_topic(term)) is not None}
+        related_families = (
+            {"deployment", "operations", "reliability"}, {"kernel", "memory", "virtualization", "profiling", "testing"},
+            {"services", "data", "interfaces"}, {"agents", "retrieval", "evaluation", "data"},
+        )
+        if target and source_families and target[0] not in source_families and not any(
+            target[0] in family and not family.isdisjoint(source_families) for family in related_families
+        ):
+            continue
+        candidates.append(proposal)
+
+    group = SkillGroup(FAMILIARITY_LABEL, [])
+    accepted = []
+    seen = set(used)
+    for proposal in sorted(candidates, key=lambda item: (bool(item.basis), priority(item.name))):
+        key = _skill_key(proposal.name)
+        extra = (2 if group.items else 0) + len(proposal.name)
+        if key in seen or len(group.text()) + extra > SKILL_ROW_CHARS:
+            continue
+        seen.add(key)
+        group.items.append(proposal.name)
+        if proposal.basis:
+            accepted.append(proposal)
+        if len(group.items) == FAMILIARITY_LIMIT:
+            break
+    return group, accepted
+
+
 def experience_skill_groups(skills: list[str], experience: list[str]) -> list[SkillGroup]:
     """Group verified skills by technical use and the tools used together in final work paragraphs."""
     topics = {item: _skill_topic(item) for item in skills}
@@ -915,11 +992,11 @@ def complete_skill_groups(groups: list[SkillGroup], inventory: list[str], experi
     return groups
 
 
-def compact_skill_groups(groups: list[SkillGroup]) -> list[SkillGroup]:
+def compact_skill_groups(groups: list[SkillGroup], row_items: int = SKILL_ROW_ITEMS, row_chars: int = SKILL_ROW_CHARS) -> list[SkillGroup]:
     """Split overloaded rows by narrower technical topic and keep each resulting row short."""
     rows: list[SkillGroup] = []
     for group in groups:
-        if len(group.items) <= SKILL_ROW_ITEMS and len(group.text()) <= SKILL_ROW_CHARS:
+        if len(group.items) <= row_items and len(group.text()) <= row_chars:
             rows.append(group)
             continue
         topics: dict[str, list[str]] = {}
@@ -932,7 +1009,7 @@ def compact_skill_groups(groups: list[SkillGroup]) -> list[SkillGroup]:
         for label, items in topics.items():
             row = SkillGroup(label, [])
             for item in items:
-                if row.items and (len(row.items) >= SKILL_ROW_ITEMS or len(row.text()) + len(item) + 2 > SKILL_ROW_CHARS):
+                if row.items and (len(row.items) >= row_items or len(row.text()) + len(item) + 2 > row_chars):
                     rows.append(row)
                     row = SkillGroup(label, [])
                 row.items.append(item)
@@ -940,7 +1017,10 @@ def compact_skill_groups(groups: list[SkillGroup]) -> list[SkillGroup]:
     return rows
 
 
-def summarize_skill_groups(groups: list[SkillGroup], priority: Callable[[str], int], existing: list[str]) -> list[SkillGroup]:
+def summarize_skill_groups(
+    groups: list[SkillGroup], priority: Callable[[str], int], existing: list[str], limit: int = SKILL_DISPLAY_LIMIT,
+    *, row_items: int = SKILL_ROW_ITEMS, row_chars: int = SKILL_ROW_CHARS,
+) -> list[SkillGroup]:
     """Use broad categories and keep the most relevant supported skills when a section is crowded."""
     categories: dict[str, list[str]] = {}
     for group in groups:
@@ -965,12 +1045,12 @@ def summarize_skill_groups(groups: list[SkillGroup], priority: Callable[[str], i
     rows: dict[str, SkillGroup] = {}
     included = 0
     for _, label, item in sorted(candidates, key=lambda entry: (*rank(entry[2]), entry[0])):
-        if included == SKILL_DISPLAY_LIMIT:
+        if included == limit:
             break
         if label not in rows and len(rows) == SKILL_GROUP_LIMIT:
             continue
         row = rows.setdefault(label, SkillGroup(label, []))
-        if row.items and (len(row.items) == SKILL_ROW_ITEMS or len(row.text()) + len(item) + 2 > SKILL_ROW_CHARS):
+        if row.items and (len(row.items) == row_items or len(row.text()) + len(item) + 2 > row_chars):
             continue
         row.items.append(item)
         included += 1
@@ -1061,7 +1141,7 @@ def _space_skill_rows(original: list[SkillLine], rendered: list[SkillLine]) -> N
 
 async def tailor_skills(
     client: AsyncOpenAI, model: str, document: Any, description: str, must_have: list[str], experience: list[str],
-    *, original_resume: str = "",
+    *, original_resume: str = "", original_experience: list[str] | None = None,
 ) -> tuple[list[tuple[str, str]], str]:
     """Build role-specific categories and replace the original Skills rows in the Word document."""
     lines = skill_lines_of(document)
@@ -1070,9 +1150,23 @@ async def tailor_skills(
             return [], "No Skills heading was detected in the Word document."
         return [], "A Skills heading was found, but its rows were unreadable. Use text lists separated by commas or semicolons."
     notes = [f"Reviewed {len(lines)} Skills {'line' if len(lines) == 1 else 'lines'}."]
-    if not experience:
-        return [], "Kept the Skills section because no work experience text was available."
-    existing = list(dict.fromkeys(item for line in lines for item in line.items))
+    strict = mode() == "strict"
+    original_familiarity = []
+    existing = []
+    for line in lines:
+        target = original_familiarity if unmark(line.lead).rstrip(": ").casefold() == FAMILIARITY_LABEL.casefold() else existing
+        target.extend(line.items)
+    existing = list(dict.fromkeys(existing))
+    original_keys = {_skill_key(item) for item in existing}
+    row_items = max(SKILL_ROW_ITEMS, min(10, max(len(line.items) for line in lines)))
+    row_chars = max(SKILL_ROW_CHARS, min(140, max(len(line.bullet.text) for line in lines)))
+    display_limit = max(SKILL_DISPLAY_LIMIT, min(len(original_keys), SKILL_GROUP_LIMIT * row_items))
+    source = experience if original_experience is None else original_experience
+    final_rows = set(experience)
+    earlier = [] if strict else [text for text in source if text not in final_rows]
+    evidence = experience if strict else [*experience, *earlier, *existing]
+    if not evidence:
+        return [], "Kept the Skills section because no work experience text or candidate-listed skills were available."
     required = "\n".join(must_have)
     required_keys = {_skill_key(each.strip()) for each in must_have}
     posting_names = scan_experience_skills([description])
@@ -1084,25 +1178,23 @@ async def tailor_skills(
             return 0
         return 1 if _skill_key(item) in posting_keys or _literal_skill(description, item) else 2
 
-    standalone = [item for item in existing if priority(item) < 2] if mode() != "strict" else []
-    evidence = [*experience, *standalone]
     try:
-        answer, inventory = await rewrite_skills(client, model, existing, description, must_have, experience)
+        answer, inventory, suggestions = await rewrite_skills(client, model, existing, description, must_have, experience, earlier, strict=strict)
     except (APIError, ValueError) as error:
         notes.append(f"The Skills model request failed ({type(error).__name__}).")
-        answer, inventory = [], []
-    selected, unsupported = check_skills(answer, existing, evidence)
+        answer, inventory, suggestions = [], [], []
+    selected, unsupported = check_skills([group for group in answer if group.label.casefold() != FAMILIARITY_LABEL.casefold()], existing, evidence)
     if unsupported:
         items = ", ".join(dict.fromkeys(unsupported))
         notes.append(f"Ignored proposed items that were generic or lacked support in the base resume ({items}).")
     model_count = len(selected)
     proposed = [item for group in selected for item in group.items]
-    candidates = [*must_have, *posting_names, *proposed, *inventory, *existing, *scan_experience_skills(experience)]
+    candidates = [*must_have, *posting_names, *proposed, *inventory, *existing, *scan_experience_skills([*experience, *earlier])]
     verified, _ = check_skills([SkillGroup("", [name.strip() for name in candidates])], existing, evidence)
     if original_resume:
         verified, _ = check_skills(verified, existing, [original_resume])
     if not verified:
-        notes.append("Kept the original Skills section because no skill names matched the final work experience.")
+        notes.append("Kept the original Skills section because no technical skills could be recovered from the resume.")
         return [], "\n\n".join(notes)
     supported_names = {_skill_key(item): item for item in verified[0].items}
     if "amazon ec2" in supported_names:
@@ -1116,7 +1208,7 @@ async def tailor_skills(
         SkillGroup(group.label, [supported_names[key] for item in group.items if (key := _skill_key(item)) in supported_names])
         for group in selected
     ]
-    selected = complete_skill_groups([group for group in selected if group.items], supported, experience)
+    selected = complete_skill_groups([group for group in selected if group.items], supported, [*experience, *earlier])
     if model_count == 0:
         notes.append("Grouped supported skills by technical use in the final work experience.")
     elif model_count == 1 and len(selected) > 1:
@@ -1125,21 +1217,29 @@ async def tailor_skills(
         notes.append("Created categories for the target role using the final work experience.")
     for group in selected:
         group.items.sort(key=priority)
-    if len(supported) > SKILL_DISPLAY_LIMIT or len(selected) > SKILL_GROUP_LIMIT:
-        selected = summarize_skill_groups(selected, priority, existing)
+    compact = compact_skill_groups(selected, row_items, row_chars)
+    duplicate_labels = len({group.label.casefold() for group in compact}) != len(compact)
+    if len(supported) > display_limit or len(compact) > SKILL_GROUP_LIMIT or duplicate_labels:
+        selected = summarize_skill_groups(selected, priority, existing, display_limit, row_items=row_items, row_chars=row_chars)
     else:
-        compact = compact_skill_groups(selected)
-        duplicate_labels = len({group.label.casefold() for group in compact}) != len(compact)
-        selected = summarize_skill_groups(selected, priority, existing) if len(compact) > SKILL_GROUP_LIMIT or duplicate_labels else compact
+        selected = compact
     selected.sort(key=lambda group: priority(group.items[0]))
     included = sum(len(group.items) for group in selected)
     if included < len(supported):
         notes.append(f"Prioritized {included} of {len(supported)} verified skills to keep the section concise.")
-    experience_text = "\n".join(experience)
-    listed_only = [item for group in selected for item in group.items if not _supports_skill(experience_text, item)]
+    work_text = "\n".join([*experience, *earlier])
+    listed_only = [item for group in selected for item in group.items if not _supports_skill(work_text, item)]
     if listed_only:
-        notes.append("Retained job-relevant skills from the candidate's original Skills section: " + ", ".join(listed_only) + ".")
+        notes.append("Retained skills from the candidate's original Skills section: " + ", ".join(listed_only) + ".")
     notes.append(f"Included {included} distinct technical skills supported by the work experience or the candidate's original Skills section.")
+    familiarity, accepted = related_skills([] if strict else suggestions, [*source, ", ".join(existing)], original_familiarity,
+                                           set(supported_names), priority)
+    if familiarity.items:
+        selected.append(familiarity)
+    if accepted:
+        notes.append("Added as Familiarity based on related work or skills:\n" + "\n".join(
+            f"- {item.name} ({item.basis}) — {item.reason}" for item in accepted
+        ))
     before = [line.bullet.text for line in lines]
     after = [group.text() for group in selected]
     changed = [(old, new) for old, new in zip_longest(before, after, fillvalue="") if old != new]
@@ -1870,6 +1970,7 @@ async def tailor(
     skills_changed: list[tuple[str, str]] = []
     skills_review = "Skills tailoring was skipped because the job description was unavailable."
     described = bool(description.strip())
+    original_experience = work_experience_of(document, bullets) if described else []
     roles = roles_of(document) if described else []
     summaries = summaries_of(document) if described else []
     headline = headline_of(document) if described else None
@@ -1967,7 +2068,8 @@ async def tailor(
     if described:
         must_have = [str(each) for each in report.get("must_have") or requirements]
         experience = work_experience_of(document, bullets)
-        skills_changed, skills_review = await tailor_skills(client, model, document, description, must_have, experience, original_resume=resume_text)
+        skills_changed, skills_review = await tailor_skills(client, model, document, description, must_have, experience,
+                                                           original_resume=resume_text, original_experience=original_experience)
     docx = folder / source.name
     document.save(str(docx))
     # In a thread: making the PDF takes seconds, and the applications running beside it must not stop for them.

@@ -281,7 +281,7 @@ def test_skills_split_a_single_catch_all_model_group_by_technical_use(monkeypatc
 
     assert [p.text for p in document.paragraphs] == [
         "Skills", "APIs & Service Frameworks: REST APIs, Spring Boot, Java",
-        "Databases & Caching: PostgreSQL, Redis", "Containers & Cloud: Docker, Kubernetes, AWS",
+        "Databases & Caching: PostgreSQL, Redis, SQL", "Containers & Cloud: Docker, Kubernetes, AWS", "Programming & Scripting: Python",
     ]
     assert "Separated the model's single group" in report
 
@@ -363,8 +363,11 @@ def test_tailors_skills_above_experience_with_letter_spaced_headings(monkeypatch
     monkeypatch.setattr(tailor_module, "structured", fake_structured)
     changed, _ = asyncio.run(tailor_module.tailor_skills(None, "model", document, "Agent integration role", [], work))
 
-    assert [p.text for p in document.paragraphs[:4]] == [skills, "Agent Platforms: Amazon Bedrock", "API Integrations: REST APIs", experience]
-    assert len(changed) == 2
+    assert document.paragraphs[0].text == skills and role in [p.text for p in document.paragraphs]
+    assert {item for line in tailor_module.skill_lines_of(document) for item in line.items} == {
+        "Python", "JavaScript", "Amazon Bedrock", "RAG", "REST APIs",
+    }
+    assert changed
 
 
 def test_skills_validation_requires_a_complete_technology_name() -> None:
@@ -873,11 +876,11 @@ def test_required_skills_use_equivalent_work_and_candidate_listed_skills(tmp_pat
     result = asyncio.run(tailor_module.tailor(None, "model", source, posting, "Engineer", "Target", tmp_path / "out"))
     experience, skills = result.text.split("\nSkills\n")
     assert current_work in experience and older_work in experience
-    assert "RabbitMQ" not in experience and "Terraform" not in skills and "Azure Data Factory" not in result.text
+    assert "RabbitMQ" not in experience and "Terraform" in skills and "Azure Data Factory" not in result.text
     stack = next(line for line in experience.splitlines() if line.startswith("Technology Stack:"))
     assert all(skill in stack for skill in ["PostgreSQL", "Kubernetes", "CI/CD", "ETL", "Amazon EKS", "AWS Glue"])
     assert all(skill in skills for skill in required[:-1])
-    assert "original Skills section: RabbitMQ" in result.skills_review
+    assert "original Skills section:" in result.skills_review and "RabbitMQ" in result.skills_review
     assert "Azure Data Factory" in result.kept[0][1] and "RabbitMQ" in result.kept[0][1]
 
 
@@ -886,6 +889,55 @@ def test_adjacent_technical_work_does_not_establish_distinct_tools_or_workflows(
     assert "Kubernetes" in new_terms("Deployed Kubernetes workers.", "Deployed Docker containers on EC2.")
     assert "CI/CD" in new_terms("Built CI/CD pipelines.", "Ran manual deployment and release checklists.")
     assert "ETL" in new_terms("Built ETL with AWS Glue.", "Loaded and then transformed data using AWS Glue.")
+
+
+@pytest.mark.parametrize("mode", ["product", "strict"])
+def test_skills_retain_career_breadth_and_qualify_related_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    source = tmp_path / "resume.docx"
+    document = Document()
+    document.add_heading("Work Experience", level=1)
+    document.add_paragraph("Example Systems • Software Engineer\tRemote | 2020 - Present")
+    original = "Wrote KUnit tests for Linux kernel memory allocation and release regressions."
+    revised = "Wrote regression tests for Linux kernel memory allocation before every release."
+    document.add_paragraph(original, style="List Bullet")
+    document.add_heading("Technical Competencies", level=1)
+    document.add_paragraph("SQL")
+    document.add_paragraph("Tools: Terraform, Rust")
+    document.add_paragraph("Familiarity: Bash")
+    document.add_heading("Education", level=1)
+    document.add_paragraph("Engineering degree")
+    document.save(source)
+
+    async def fake_structured(_client, _model, _system, user, name, schema, _tokens):
+        if name == "tailored_bullets":
+            return {"requirements": ["Linux Kernel", "kselftest"], "bullets": [{"id": 1, "text": revised}]}
+        assert name == "tailored_skills" and "related" in schema["required"]
+        assert ("EARLIER WORK DETAILS" in user) == (mode == "product")
+        return {
+            "groups": [], "inventory": [],
+            "related": [
+                {"name": "kselftest", "basis": "Wrote KUnit tests", "reason": "Related Linux kernel regression-test workflow."},
+                {"name": "Azure Data Factory", "basis": "Wrote KUnit tests", "reason": "The posting asks for it."},
+                {"name": "Spark", "basis": "Ran Scala batch jobs", "reason": "Related batch processing."},
+            ],
+        }
+
+    monkeypatch.setenv("AIHAWK_TAILOR", mode)
+    monkeypatch.setattr(tailor_module, "structured", fake_structured)
+    monkeypatch.setattr(tailor_module, "to_pdf", fake_pdf)
+    posting = "Linux kernel, kselftest and Azure Data Factory"
+    result = asyncio.run(tailor_module.tailor(None, "model", source, posting, "Engineer", "Target", tmp_path / "out"))
+    experience, remaining = result.text.split("\nTechnical Competencies\n")
+    skills, education = remaining.split("\nEducation\n")
+    assert revised in experience and "KUnit" not in experience and "kselftest" not in experience
+    assert education == "Engineering degree"
+    assert "Azure Data Factory" not in skills and "Spark" not in skills
+    if mode == "product":
+        assert all(skill in skills for skill in ["SQL", "Terraform", "Rust", "KUnit", "Familiarity: Bash, kselftest"])
+        assert "kselftest (Wrote KUnit tests)" in result.skills_review
+    else:
+        assert skills.endswith("Familiarity: Bash")
+        assert not any(skill in skills for skill in ["SQL", "Terraform", "Rust", "KUnit", "kselftest"])
 
 
 def test_crowded_skills_keep_key_terms_in_fewer_evenly_spaced_rows(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -944,3 +996,32 @@ def test_crowded_skills_keep_key_terms_in_fewer_evenly_spaced_rows(monkeypatch: 
     assert document.paragraphs[-1].text == "Education"
     fallback = tailor_module.experience_skill_groups(["Amazon EC2", "CI/CD", "Git"], experience)
     assert {group.label for group in fallback} == {"Cloud", "Release Automation"}
+
+
+def test_broad_base_skills_are_not_cut_to_the_standard_item_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    document = Document()
+    document.add_heading("Skills", level=1)
+    groups = {
+        "Languages": ["C", "Go", "Rust", "Python", "Java", "Bash"],
+        "Databases": ["PostgreSQL", "MySQL", "SQLite", "MongoDB", "Redis", "DynamoDB"],
+        "Infrastructure": ["Kubernetes", "Docker", "Helm", "Terraform", "Ansible", "Google Cloud"],
+        "Web Development": ["React", "TypeScript", "HTML", "CSS", "Next.js", "Node.js"],
+        "Operations": ["Git", "Jenkins", "Prometheus", "Grafana", "Datadog", "PagerDuty"],
+        "Testing": ["Pytest", "JUnit", "Jest", "Cypress", "Playwright", "KUnit"],
+        "Messaging and APIs": ["Kafka", "RabbitMQ", "REST APIs", "gRPC", "GraphQL", "WebSockets"],
+    }
+    before = {name for names in groups.values() for name in names}
+    for label, names in groups.items():
+        document.add_paragraph(f"{label}: {', '.join(names)}")
+
+    async def fake_structured(*_args):
+        return {"groups": [{"label": label, "items": names} for label, names in groups.items()]}
+
+    monkeypatch.setenv("AIHAWK_TAILOR", "product")
+    monkeypatch.setattr(tailor_module, "structured", fake_structured)
+    asyncio.run(tailor_module.tailor_skills(None, "mock", document, "Python and Terraform", [], ["Wrote Python infrastructure code."]))
+
+    rows = tailor_module.skill_lines_of(document)
+    assert len(rows) == len(groups)
+    assert len(before) > tailor_module.SKILL_DISPLAY_LIMIT
+    assert {name for row in rows for name in row.items} == before
