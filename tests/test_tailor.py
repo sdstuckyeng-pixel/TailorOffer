@@ -891,6 +891,64 @@ def test_adjacent_technical_work_does_not_establish_distinct_tools_or_workflows(
     assert "ETL" in new_terms("Built ETL with AWS Glue.", "Loaded and then transformed data using AWS Glue.")
 
 
+def test_technology_skills_and_pipe_roles_surface_supported_cloud_requirements(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "resume.docx"
+    document = Document()
+    document.add_heading("Professional Experience", level=1)
+    document.add_paragraph("Example Security | Staff Software Engineer\tDenver, CO | May 2021 - Present")
+    document.add_paragraph().add_run("Threat Detection Platform").italic = True
+    ingest = "Built Apache Kafka pipelines that processed about 1 PB of telemetry daily."
+    document.add_paragraph(ingest, style="List Bullet")
+    document.add_paragraph("Built distributed backend services and automated AWS deployments with GitHub Actions.", style="List Bullet")
+    document.add_paragraph("Technology Stack: Ruby, Apache Kafka, AWS, GitHub Actions.")
+    document.add_paragraph("Example Content | Senior Software Engineer\tBoulder, CO | Aug 2019 - Apr 2021")
+    document.add_paragraph().add_run("Content Management Platform").italic = True
+    search = "Built content search and indexing features with Elasticsearch and MongoDB."
+    document.add_paragraph(search, style="List Bullet")
+    document.add_paragraph("Technology Stack: Ruby, Elasticsearch, MongoDB.")
+    document.add_paragraph("TECHNOLOGY SKILLS")
+    document.add_paragraph("Languages: Ruby, Python, JRuby", style="List Bullet")
+    document.add_paragraph("Data: Apache Kafka, Elasticsearch, MongoDB", style="List Bullet")
+    document.add_paragraph("EDUCATION")
+    document.add_paragraph("Computer Science degree")
+    document.save(source)
+
+    required = ["Big Data", "DevOps", "Distributed Computing", "Cloud Computing", "Information Retrieval", "MongoDB", "HDFS", "Java"]
+    job = "Wyetech-style cloud role: " + ", ".join(required[:-3]) + ". Information retrieval with MongoDB or HDFS. Java preferred."
+    improved_search = "Built information retrieval features with Elasticsearch search indexes and MongoDB."
+
+    async def fake_structured(_client, _model, _system, user, name, _schema, _tokens):
+        if name == "tailored_bullets":
+            assert "[T1] Staff Software Engineer" in user and "[T2] Senior Software Engineer" in user
+            assert "[P1] Threat Detection Platform" in user and "[P2] Content Management Platform" in user
+            assert "\nTECHNOLOGY SKILLS\nLanguages: Ruby" in user and "[B4]" not in user
+            return {
+                "requirements": required, "must_have": required,
+                "bullets": [
+                    {"id": 1, "text": "Built Apache Kafka and MongoDB pipelines that processed about 1 PB of telemetry daily."},
+                    {"id": 3, "text": improved_search},
+                ],
+            }
+        if name == "fixed_bullets":
+            return {"bullets": []}
+        assert name == "tailored_skills"
+        return {"inventory": [], "groups": [], "related": []}
+
+    monkeypatch.setenv("AIHAWK_TAILOR", "product")
+    monkeypatch.setattr(tailor_module, "structured", fake_structured)
+    monkeypatch.setattr(tailor_module, "to_pdf", fake_pdf)
+    researched = tailor_module.research_context(source, job)[1]
+    assert researched == {"Example Security": ["Threat Detection Platform"], "Example Content": ["Content Management Platform"]}
+    result = asyncio.run(tailor_module.tailor(None, "model", source, job, "Cloud Engineer", "Target", tmp_path / "out"))
+    experience, skills = result.text.split("\nTECHNOLOGY SKILLS\n")
+    first_role, second_role = experience.split("\nExample Content |")
+    assert ingest in first_role and "MongoDB" not in first_role
+    assert improved_search in second_role
+    assert all(skill in skills for skill in required[:6])
+    assert not any(tailor_module._literal_skill(skills, skill) for skill in required[-2:])
+    assert "MongoDB" in result.kept[0][1] and result.skills
+
+
 @pytest.mark.parametrize("mode", ["product", "strict"])
 def test_skills_retain_career_breadth_and_qualify_related_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
     source = tmp_path / "resume.docx"

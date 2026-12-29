@@ -64,6 +64,9 @@ running workloads on Amazon EKS demonstrates Kubernetes experience, and automati
 Keep the actual service and the candidate's actions visible. An AWS Glue workflow can demonstrate ETL when it extracts,
 transforms and loads data. It cannot establish hands-on Azure Data Factory use. A skill listed only in the original Skills
 section is candidate-supplied evidence for that section. Do not assign it to an employer or project without supporting work.
+When a posting lists alternatives, name those the candidate used. For example, quantified petabyte-scale Kafka processing
+can support Big Data experience, and Elasticsearch search work can support information retrieval. Keep the actual systems
+visible. Do not infer Java application development from JRuby or Hadoop use from data volume alone.
 
 Compare projects across every role. Use research about the listed employers and products to identify comparable systems.
 Rank projects by similarity of the engineering problem, scope of ownership, technical depth and documented results. Use
@@ -406,7 +409,10 @@ def bullets_of(document: Any) -> list[Bullet]:
 # -- the Skills section -------------------------------------------------------------------------------------------------------------
 
 # Compare known section names after dropping the spaces used in headings such as "S K I L L S".
-SKILLS_HEADING = re.compile(r"(?:technical|core|key|professional)?(?:skills(?:(?:&|and|/)[a-z]+)?|competencies|proficiencies)|tools(?:&|and|/)technologies")
+SKILLS_HEADING = re.compile(
+    r"(?:tech|technical|technology|core|key|professional)?(?:skills(?:(?:&|and|/)[a-z]+)?|competencies|proficiencies)"
+    r"|(?:technology|technologies)(?:&|and|/)skills|tools(?:&|and|/)technologies"
+)
 EXPERIENCE_HEADING = re.compile(r"(?:professional|work|relevant)?experience|(?:employment|work)history")
 SUMMARY_HEADING = re.compile(r"(?:professional|career|executive)?summary|professionalprofile")
 SECTION_HEADING = re.compile(r"(?:personal|selected)?projects|certifications|publications|awards")
@@ -678,7 +684,8 @@ SKILL_ALIASES = {
     "amazon web services": "aws", "aws bedrock": "amazon bedrock", "bedrock": "amazon bedrock",
     "aws s3": "amazon s3", "s3": "amazon s3", "aws ecr": "amazon ecr", "ecr": "amazon ecr",
     "lambda": "aws lambda", "ecs": "amazon ecs", "eks": "amazon eks", "vpcs": "vpc", "virtual private cloud": "vpc",
-    "ec2": "amazon ec2", "sqs": "amazon sqs", "sns": "amazon sns", "cloudwatch": "amazon cloudwatch",
+    "ec2": "amazon ec2", "sqs": "amazon sqs", "aws sqs": "amazon sqs", "sns": "amazon sns", "aws sns": "amazon sns",
+    "cloudwatch": "amazon cloudwatch",
     "aws ec2": "amazon ec2", "amazon elastic compute cloud": "amazon ec2", "elastic compute cloud": "amazon ec2",
     "amazon bedrock agentcore": "agentcore", "spark": "apache spark", "kafka": "apache kafka", "arize": "arize ai",
     "golang": "go", "postgres": "postgresql", "react": "react.js", "reactjs": "react.js",
@@ -688,6 +695,9 @@ SKILL_ALIASES = {
     "restful api": "rest apis", "restful apis": "rest apis", "k8s": "kubernetes", "rails": "ruby on rails",
     "continuous integration and continuous delivery": "ci/cd", "continuous integration and continuous deployment": "ci/cd",
     "extract, transform, load": "etl", "iac": "infrastructure as code",
+    "apache hadoop": "hadoop", "hadoop distributed file system": "hdfs", "apache zookeeper": "zookeeper",
+    "lucene": "apache lucene", "solr": "apache solr", "apache maven": "maven", "apache avro": "avro",
+    "java message service": "jms", "object oriented design": "object-oriented design",
 }
 AWS_SERVICES = frozenset({
     "amazon ec2", "amazon s3", "aws lambda", "amazon ecr", "amazon ecs", "amazon eks", "amazon sqs", "amazon sns",
@@ -703,7 +713,8 @@ def _skill_key(skill: str) -> str:
 
 # A local scan adds common technical names the model overlooked. The inventory can also contain other evidenced tools.
 TECHNOLOGY_NAMES = (
-    "Python", "Java", "Go", "Golang", "JavaScript", "TypeScript", "C", "C++", "C#", "Ruby", "Rust", "Kotlin", "Swift", "Scala", "PHP", "Bash",
+    "Python", "Java", "Go", "Golang", "JavaScript", "TypeScript", "C", "C++", "C#", "Ruby", "JRuby", "Elixir", "Perl", "Rust", "Kotlin",
+    "Swift", "Scala", "PHP", "Bash",
     "PowerShell", "Linux", "SQL", "JSON", "YAML", "XML", "Protobuf", "REST APIs", "REST API", "gRPC", "GraphQL", "webhooks", "OAuth 2.0", "OAuth",
     "OpenID Connect", "SAML", "JWT", "WebSockets", "Spring Boot", "Spring", "FastAPI", "Django", "Flask", "Node.js", "Express.js", "ASP.NET",
     ".NET", "Ruby on Rails", "React.js", "React", "Material-UI", "Next.js", "Vue.js", "Angular", "Svelte", "Tailwind CSS", "HTML", "CSS",
@@ -730,6 +741,9 @@ TECHNOLOGY_NAMES = (
     "K8s", "GKE", "Google Kubernetes Engine", "AKS", "Azure Kubernetes Service", "container orchestration",
     "RESTful APIs", "RESTful API", "Rails", "ETL", "extract, transform, load", "infrastructure as code", "IaC", "unit testing",
     "continuous integration and continuous delivery", "continuous integration and continuous deployment",
+    "DevOps", "Big Data", "Cloud Computing", "Distributed Computing", "Information Retrieval", "Object-Oriented Design", "Object Oriented Design",
+    "Apache Hadoop", "Hadoop", "Hadoop Distributed File System", "HDFS", "MapReduce", "YARN", "Apache ZooKeeper", "ZooKeeper", "HBase",
+    "Apache Lucene", "Lucene", "Apache Solr", "Solr", "Apache Maven", "Maven", "Java Message Service", "JMS", "J2EE", "JVM", "Avro", "Unix", "CentOS",
 )
 TECHNOLOGY_KEYS = frozenset(_skill_key(name) for name in TECHNOLOGY_NAMES)
 CASE_SENSITIVE_TECHNOLOGIES = {name.casefold(): name for name in (
@@ -744,6 +758,11 @@ CAPABILITY_CUES = {
     "etl": (r"\b(?:extract\w*|ingest\w*)\b.*\btransform\w*\b.*\bload\w*\b",),
     "infrastructure as code": (r"\b(?:Terraform|CloudFormation|Pulumi)\b",),
     "unit testing": (r"\b(?:unit tests?|KUnit|JUnit)\b",),
+    "big data": (r"\b(?:petabyte(?:s|[- ]scale)?|\d+(?:\.\d+)?\s*PB)\b", r"\b(?:ingest\w*|process\w*|pipelines?|analytics)\b"),
+    "cloud computing": (r"\b(?:AWS|Azure|Google Cloud|GCP|EKS|EC2)\b", r"\b(?:infrastructure|deploy\w*|provision\w*|workloads?)\b"),
+    "devops": (r"\b(?:CI/CD|GitHub Actions|CircleCI|Argo CD|Jenkins|GitLab CI)\b", r"\b(?:deploy\w*|automat\w*|releas\w*|delivery)\b"),
+    "distributed computing": (r"\bdistributed (?:cloud |backend |data )?(?:systems?|services?|architecture|pipelines?|processing|workloads?)\b",),
+    "information retrieval": (r"\b(?:Elasticsearch|OpenSearch|Solr|Lucene)\b", r"\b(?:search\w*|index\w*|retrieval)\b"),
 }
 
 
@@ -818,25 +837,26 @@ SKILL_TOPICS = (
     ("profiling", "Profiling & Tracing", r"\b(?:ebpf|perf|ftrace|memory profiling)\b"),
     ("profiling", "Memory Monitoring", r"\b(?:damon|damos)\b"),
     ("testing", "Kernel Testing", r"\b(?:kunit|kselftest)\b"),
-    ("retrieval", "Retrieval & Search", r"\b(?:rag|retrieval|vector(?: databases?)?|pgvector|pinecone|chroma|faiss|elasticsearch|opensearch)\b"),
+    ("retrieval", "Retrieval & Search", r"\b(?:rag|retrieval|vector(?: databases?)?|pgvector|pinecone|chroma|faiss|elasticsearch|opensearch|lucene|solr)\b"),
     ("evaluation", "Model Evaluation", r"\b(?:evaluation|guardrails|citation validation|arize|langsmith|failure analysis)\b"),
     ("agents", "Agent Systems", r"\b(?:agents?|llms?|langchain|langgraph|llamaindex|bedrock|agentcore|litellm|openai|chatgpt|claude|gemini|mcp|prompt (?:caching|engineering))\b"),
-    ("services", "APIs", r"\b(?:apis?|grpc|rest|graphql|oauth|openid|saml|jwt|webhooks?|websockets|json|protobuf|microservices|distributed systems)\b"),
+    ("services", "APIs", r"\b(?:apis?|grpc|rest|graphql|oauth|openid|saml|jwt|webhooks?|websockets|json|protobuf|microservices)\b"),
+    ("services", "Software Design", r"\b(?:distributed (?:computing|systems)|object[ -]oriented design)\b"),
     ("services", "Platform Integrations", r"\b(?:n8n|shopify|square|shopventory|stripe|zapier|workato)\b"),
-    ("services", "Service Frameworks", r"\b(?:spring(?: boot)?|fastapi|django|flask|express|asp\.net|node\.js|rails)\b"),
+    ("services", "Service Frameworks", r"\b(?:spring(?: boot)?|fastapi|django|flask|express|asp\.net|node\.js|rails|phoenix)\b"),
     ("data", "Databases", r"\b(?:sql|postgresql|postgres|mysql|sqlite|mariadb|dynamodb|mongodb|snowflake|bigquery|redshift|clickhouse|aurora|query optimization)\b"),
-    ("data", "Data Pipelines", r"\b(?:spark|airflow|dbt|databricks)\b"),
+    ("data", "Data Pipelines", r"\b(?:spark|airflow|dbt|databricks|big data|hadoop|hdfs|yarn|mapreduce|avro|hbase)\b"),
     ("data", "Caching", r"\b(?:redis|memcached|caching)\b"),
     ("data", "Messaging", r"\b(?:kafka|rabbitmq|messaging)\b"),
     ("deployment", "Containers", r"\b(?:docker|kubernetes|helm|containers?|ecs|eks)\b"),
-    ("deployment", "Cloud", r"\b(?:aws|azure|gcp|google cloud|s3|ecr|ec2|lambda|terraform|pulumi|cloudformation|vpcs?|iam|dns|load balancing)\b"),
-    ("operations", "Release Automation", r"\b(?:ci/cd|codefresh|travis ci|github actions|gitlab ci|jenkins|argo cd|azure devops|git|deployment pipelines?)\b"),
+    ("deployment", "Cloud", r"\b(?:cloud computing|aws|azure|gcp|google cloud|s3|ecr|ec2|lambda|terraform|pulumi|cloudformation|vpcs?|iam|dns|load balancing)\b"),
+    ("operations", "Release Automation", r"\b(?:devops|ci/cd|codefresh|travis ci|github actions|gitlab ci|jenkins|argo cd|azure devops|git|deployment pipelines?)\b"),
     ("operations", "Systems Tooling", r"\b(?:bash|shell scripting|powershell|ansible)\b"),
-    ("interfaces", "Interface Development", r"\b(?:react(?:\.js)?|material[ -]ui|vue(?:\.js)?|angular|svelte|html|css|next\.js)\b"),
+    ("interfaces", "Interface Development", r"\b(?:react(?:\.js)?|material[ -]ui|vue(?:\.js)?|angular|svelte|html|css|next\.js|ember\.js|backbone\.js|hotwire)\b"),
     ("reliability", "Production Monitoring", r"\b(?:observability|monitoring|opentelemetry|prometheus|grafana|datadog|splunk|sentry|pagerduty|cloudwatch|incident response|distributed tracing)\b"),
-    ("testing", "Test Automation", r"\b(?:jest|pytest|junit|playwright|cypress|postman|automated testing)\b"),
+    ("testing", "Test Automation", r"\b(?:jest|pytest|junit|playwright|cypress|postman|rspec|exunit|tdd|automated testing)\b"),
 )
-PROGRAMMING_LANGUAGE = re.compile(r"^(?:python|go|golang|java|javascript|typescript|rust|ruby|swift|kotlin|scala|c|c\+\+|c#|php)$", re.IGNORECASE)
+PROGRAMMING_LANGUAGE = re.compile(r"^(?:python|go|golang|java|javascript|typescript|rust|ruby|jruby|elixir|perl|swift|kotlin|scala|c|c\+\+|c#|php)$", re.IGNORECASE)
 SKILL_SUMMARY_LABELS = {
     "programming": "Languages & Tooling",
     "operations": "Languages & Tooling",
@@ -1261,6 +1281,7 @@ STACK_LABEL = re.compile(r"^(?:(?:technology|technical|tech|tools? and technolog
 ROLE_STACK_LIMIT = 10
 ROLE_LONGER = 1.4
 ROLE_SEPARATOR = re.compile(r"^[^\t\n|•·]+[•·][ \u00a0]*")
+PIPE_ROLE_SEPARATOR = re.compile(r"^[^\t\n|•·]+\|[ \u00a0]*")
 TITLE_END = re.compile(r"[\t\r\n|]| {2,}")
 ROLE_DATES = re.compile(r"\b(?:19|20)\d{2}\s*[-–—]\s*(?:[A-Za-z]{3,9}\.?\s+)?(?:(?:19|20)\d{2}|present|current|now)\b", re.IGNORECASE)
 # Some Word templates put the city immediately after the title, with a single space and no tab.
@@ -1270,7 +1291,8 @@ TITLE_WITH_LOCATION = re.compile(
 )
 TITLE_LEVEL = re.compile(r"\b(staff|principal|senior|sr|junior|jr|associate|intern|lead|manager|director|head|chief)\b|\b(?:II|III|IV)\b", re.IGNORECASE)
 PROFESSIONAL_TITLE = re.compile(
-    r"\b(?:engineer|developer|architect|scientist|analyst|administrator|manager|consultant|designer|researcher|specialist|sre|director|tester)\b",
+    r"\b(?:engineer|developer|architect|scientist|analyst|administrator|manager|consultant|designer|researcher|specialist|sre|"
+    r"director|tester|lead|officer|member of technical staff)\b",
     re.IGNORECASE,
 )
 # What changes.md says of a resume made without the posting: such a one is made again when the posting can be read.
@@ -1328,9 +1350,10 @@ def headline_of(document: Any) -> Headline | None:
 
 
 def _role_title(paragraph: Paragraph) -> RoleTitle | None:
-    """Find the title portion of an Employer • Title row, ahead of its location and dates."""
+    """Find the job title in an inline employer and title row, ahead of the location and dates."""
     text = paragraph.text
-    separator = ROLE_SEPARATOR.match(text)
+    pipe = PIPE_ROLE_SEPARATOR.match(text)
+    separator = ROLE_SEPARATOR.match(text) or pipe
     if not separator or TYPED_BULLET.match(text) or _numbered(paragraph) or not _plain(paragraph):
         return None
     start = separator.end()
@@ -1339,6 +1362,8 @@ def _role_title(paragraph: Paragraph) -> RoleTitle | None:
     words = (rest[:delimiter.start()] if delimiter else rest).rstrip()
     if delimiter and delimiter.group() == "|" and (location := TITLE_WITH_LOCATION.match(words)):
         words = location.group(1)
+    if pipe and (delimiter is None or not ROLE_DATES.search(rest, delimiter.start()) or not PROFESSIONAL_TITLE.search(words)):
+        return None
     if not words or len(words) > 80 or ("," in words and delimiter is None) or "•" in words or "·" in words:
         return None
     return RoleTitle(paragraph, start, start + len(words), words)
@@ -1353,11 +1378,11 @@ def _split_title(paragraph: Paragraph, following: Paragraph | None = None) -> Ro
     delimiter = TITLE_END.search(text)
     if delimiter and ROLE_DATES.search(text, delimiter.start()):
         title = text[:delimiter.start()].strip()
-        if ("," in title or title.casefold() in {"remote", "hybrid", "on-site", "onsite"}) and not PROFESSIONAL_TITLE.search(title):
+        if not PROFESSIONAL_TITLE.search(title):
             return None
     elif following is not None and len(following.text) <= 120 and ROLE_DATES.search(following.text) and not ROLE_DATES.search(text):
         title = text.strip()
-        if not PROFESSIONAL_TITLE.search(title) or _numbered(following) or TYPED_BULLET.match(following.text) or ROLE_SEPARATOR.match(following.text):
+        if not PROFESSIONAL_TITLE.search(title) or _numbered(following) or TYPED_BULLET.match(following.text) or _role_title(following):
             return None
         if PROFESSIONAL_TITLE.search(following.text):
             return None
@@ -1389,11 +1414,13 @@ def _experience_roles(document: Any) -> list[ExperienceRole]:
             previous = at
             continue
         if title := _role_title(paragraph):
-            employer = paragraph.text[:title.start].strip(" \t•·")
+            employer = paragraph.text[:title.start].strip(" \t|•·")
             headers.append((at, employer, title))
         elif previous is not None and (title := _split_title(paragraph, paragraphs[at + 1] if at + 1 < len(paragraphs) else None)):
-            employer = paragraphs[previous].text.strip(" \t❖◆▪•·")
-            if 0 < len(employer) <= 100 and not TYPED_BULLET.match(paragraphs[previous].text) and not _section_heading(employer):
+            heading = paragraphs[previous]
+            employer = heading.text.strip(" \t❖◆▪•·")
+            if (0 < len(employer) <= 100 and not TYPED_BULLET.match(heading.text) and not _numbered(heading)
+                    and not STACK_LABEL.match(employer) and not _section_heading(employer) and not ROLE_DATES.search(employer)):
                 headers.append((previous, employer, title))
         previous = at
     ends = [start for start, _, _ in headers[1:]] + [len(paragraphs)]
