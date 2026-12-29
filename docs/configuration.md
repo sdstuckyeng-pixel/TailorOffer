@@ -22,6 +22,10 @@ Press `j` in the CSV dashboard to create a Jobright profile. For an existing pro
 
 Jobs that miss a requirement stay in the Jobright feed. A filtered saved list shows jobs with matching description text on file. Older Jobright runs with only a combined summary are omitted while the filter is active.
 
+## Technical skills in tailored resumes
+
+The tailor checks every role for the posting's technical requirements and can use equivalent terms or name capabilities demonstrated by the original work. For example, it can spell out Kubernetes experience from work on Amazon EKS and name CI/CD when the role describes automated builds and deployments. Add tools you have used to your base resume's Skills section to include them when relevant. Describe the work in the associated role if you want the tool credited to that role. The `changes.md` report lists the matched requirements and shows the revised text.
+
 ## Your answers
 
 What the forms are told about you beyond the CV (email, phone, location, links, and anything you add) lives in the `answers` table of `data/jobs.db`, the SQLite file in the AIHawk folder. Press `e`, then "Your answers", to see, change or add them; an answer you gave is kept when a new resume is read. `email` and `mail_provider` (gmail or outlook) are the mailbox AIHawk opens for you to sign in to, asked at the start, after the resume, once each time AIHawk opens until a mailbox is connected, and again from "Your mail" in Settings; a site's code can only be read from a mailbox you are signed in to. AIHawk makes an `account_password` the first time it starts and keeps it there: the one password it uses on job sites that need an account, such as Workday, so you can sign in to those sites yourself. It is kept sealed, encrypted with a key in `data/secret.key`, and shown plain under "Your answers". The `answers.yaml` of earlier versions is read once, brought into the table and renamed `answers.yaml.imported`.

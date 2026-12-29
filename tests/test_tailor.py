@@ -422,6 +422,7 @@ def test_bullets_are_reordered_within_their_job_only(tmp_path: Path, monkeypatch
 
 def test_match_score() -> None:
     assert match_score(["Kafka", "distributed systems", "Rust"], "Built distributed systems on kafka") == 2
+    assert match_score(["Go", "SQL"], "Ongoing PostgreSQL work") == 0
 
 
 def test_inline_bold_words_keep_their_font(tmp_path: Path) -> None:
@@ -831,6 +832,60 @@ def test_a_heading_can_reframe_documented_security_work_but_cannot_invent_it() -
     new = "Linux Kernel Security"
     assert why_not(old, new, "Worked on Linux kernel memory and CVE triage.", longer=1.4, heading=True) == ""
     assert "security focus" in why_not(old, new, "Worked on Linux kernel memory profiling.", longer=1.4, heading=True)
+
+
+def test_required_skills_use_equivalent_work_and_candidate_listed_skills(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "resume.docx"
+    document = Document()
+    document.add_heading("Experience", level=1)
+    document.add_paragraph("Example Health • Software Engineer\tRemote | 2024 - Present")
+    current_work = "Maintained Python reporting scripts for hospital operations."
+    document.add_paragraph(current_work, style="List Bullet")
+    document.add_paragraph("Example Payments • Software Engineer\tRemote | 2020 - 2024")
+    document.add_paragraph("Automated builds and deployments for Postgres services running on Amazon EKS.", style="List Bullet")
+    document.add_paragraph("Extracted partner files, transformed records, and loaded the results with AWS Glue.", style="List Bullet")
+    document.add_paragraph("Technology Stack: Postgres, Amazon EKS, AWS Glue.")
+    document.add_heading("Skills", level=1)
+    document.add_paragraph("Tools: RabbitMQ, Terraform")
+    document.save(source)
+
+    required = ["PostgreSQL", "Kubernetes", "CI/CD", "ETL", "RabbitMQ", "Azure Data Factory"]
+    older_work = "Automated CI/CD for PostgreSQL services on Kubernetes (Amazon EKS)."
+
+    async def fake_structured(_client, _model, _system, _user, name, _schema, _tokens):
+        if name == "tailored_bullets":
+            return {
+                "requirements": required, "must_have": required,
+                "bullets": [
+                    {"id": 1, "text": "Maintained RabbitMQ and Azure Data Factory workflows for hospital operations."},
+                    {"id": 2, "text": older_work},
+                ],
+            }
+        if name == "fixed_bullets":
+            return {"bullets": []}
+        assert name == "tailored_skills"
+        return {"inventory": [], "groups": []}
+
+    monkeypatch.setenv("AIHAWK_TAILOR", "product")
+    monkeypatch.setattr(tailor_module, "structured", fake_structured)
+    monkeypatch.setattr(tailor_module, "to_pdf", fake_pdf)
+    posting = "Required technical skills: " + ", ".join(required)
+    result = asyncio.run(tailor_module.tailor(None, "model", source, posting, "Engineer", "Target", tmp_path / "out"))
+    experience, skills = result.text.split("\nSkills\n")
+    assert current_work in experience and older_work in experience
+    assert "RabbitMQ" not in experience and "Terraform" not in skills and "Azure Data Factory" not in result.text
+    stack = next(line for line in experience.splitlines() if line.startswith("Technology Stack:"))
+    assert all(skill in stack for skill in ["PostgreSQL", "Kubernetes", "CI/CD", "ETL", "Amazon EKS", "AWS Glue"])
+    assert all(skill in skills for skill in required[:-1])
+    assert "original Skills section: RabbitMQ" in result.skills_review
+    assert "Azure Data Factory" in result.kept[0][1] and "RabbitMQ" in result.kept[0][1]
+
+
+def test_adjacent_technical_work_does_not_establish_distinct_tools_or_workflows() -> None:
+    assert new_terms("Ran K8s workloads on Amazon EKS.", "Ran managed workloads on Amazon EKS.") == []
+    assert "Kubernetes" in new_terms("Deployed Kubernetes workers.", "Deployed Docker containers on EC2.")
+    assert "CI/CD" in new_terms("Built CI/CD pipelines.", "Ran manual deployment and release checklists.")
+    assert "ETL" in new_terms("Built ETL with AWS Glue.", "Loaded and then transformed data using AWS Glue.")
 
 
 def test_crowded_skills_keep_key_terms_in_fewer_evenly_spaced_rows(monkeypatch: pytest.MonkeyPatch) -> None:
