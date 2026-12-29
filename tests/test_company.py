@@ -9,34 +9,46 @@ from aihawk import company
 def test_research_uses_role_specific_sources_and_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     target = "https://target.example/engineering/settlement"
     prior = "https://previous.example/blog/payments"
+    latest = "https://recent.example/docs/cloud"
     searches = []
 
-    async def gather(employer, title, technologies, *, prior=False):
-        searches.append((employer, title, technologies, prior))
-        return [("https://previous.example/blog/payments" if prior else target, "Public engineering article")]
+    async def gather(employer, title, technologies, *, prior=False, products=()):
+        searches.append((employer, title, technologies, prior, products))
+        link = {"Target": target, "Previous": "https://previous.example/blog/payments", "Recent": latest}[employer]
+        return [(link, "Public engineering article")]
 
     async def structured(_client, _model, _system, user, _name, _schema):
-        assert f"SOURCE {target}" in user and f"SOURCE {prior}" in user
+        assert all(f"SOURCE {url}" in user for url in (target, prior, latest))
+        assert "RESUME EMPLOYER (Previous), PRODUCTS (Payments)" in user
         supported = {"name": "Settlement", "evidence": "The payments team documented its batch pipeline.", "source": target}
         return {
             "projects": [supported, {**supported, "source": "https://target.example/unread"}],
-            "past_projects": [supported, {**supported, "source": prior}],
-            "sources": [target, prior, "https://target.example/unread"],
+            "past_projects": [
+                {**supported, "source": target, "employer": "Previous"},
+                {**supported, "source": prior, "employer": "Recent"},
+                {**supported, "source": prior, "employer": "Previous"},
+            ],
+            "sources": [target, prior, latest, "https://target.example/unread"],
         }
 
     async def research(posting):
         return await company.research(
-            None, "model", "Target", posting, tmp_path, title="Data Engineer", technologies=["Azure"], prior_employer="Previous",
+            None, "model", "Target", posting, tmp_path, title="Data Engineer", technologies=["Azure"],
+            employers={"Recent": ["Cloud"], "Previous": ["Payments"]},
         )
 
     monkeypatch.setattr(company, "gather", gather)
     monkeypatch.setattr(company, "structured", structured)
     result = asyncio.run(research("Build settlement pipelines"))
     assert result == asyncio.run(research("Build settlement pipelines"))
-    assert searches == [("Target", "Data Engineer", ["Azure"], False), ("Previous", "Data Engineer", ["Azure"], True)]
+    assert searches == [
+        ("Target", "Data Engineer", ["Azure"], False, ()),
+        ("Recent", "Data Engineer", ["Azure"], True, ("Cloud",)),
+        ("Previous", "Data Engineer", ["Azure"], True, ("Payments",)),
+    ]
     assert [project["source"] for project in result["projects"]] == [target]
     assert [project["source"] for project in result["past_projects"]] == [prior]
-    assert result["sources"] == [target, prior]
+    assert result["sources"] == [target, prior, latest]
     assert target in company.research_text(result)
     asyncio.run(research("Build payroll pipelines"))
-    assert len(searches) == 4
+    assert len(searches) == 6

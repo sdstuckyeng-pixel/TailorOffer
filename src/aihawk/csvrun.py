@@ -284,15 +284,15 @@ class Runner:
         return Ready(pdf, pdf_text(pdf))
 
     async def research(self, job: Job, description: str) -> dict[str, Any]:
-        """Research the target team's public projects and a relevant previous employer when identifiable."""
+        """Research the target team and the employers and products in the base resume."""
         if not description or tailor_mode() not in ("research", "product"):
             return {}
-        self.report.state(self.number_of(job), "Researching the company…")
+        self.report.state(self.number_of(job), "Researching employers and products…")
         try:
-            technologies, prior_employer = await asyncio.to_thread(research_context, self.resume, description, job.company)
+            technologies, employers = await asyncio.to_thread(research_context, self.resume, description)
             return await company_research(
                 self.session.client, self.session.config.model, job.company, description, self.session.config.data_dir / "companies",
-                title=job.title, technologies=technologies, prior_employer=prior_employer, posting_url=job.url,
+                title=job.title, technologies=technologies, employers=employers, posting_url=job.url,
             )
         except Exception:  # noqa: BLE001  The tailoring goes on from the posting alone.
             return {}

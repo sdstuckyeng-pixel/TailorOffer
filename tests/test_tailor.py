@@ -641,6 +641,9 @@ def test_the_prompt_considers_all_roles_and_preserves_their_industries(monkeypat
     prompt = tailor_module.system_prompt()
     assert "Compare projects across every role" in prompt
     assert "Keep each\nemployer's actual industry, product and users" in prompt
+    assert "Make the action unmistakable" in prompt
+    assert "follow it immediately with what the candidate actually did" in prompt
+    assert "can carry a bullet without a metric" in prompt
 
 
 def test_the_default_method_rejects_technologies_and_versions_from_the_posting(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -683,7 +686,7 @@ def test_older_project_leads_its_role_and_tech_stays_with_its_employer(tmp_path:
         }
 
     posting = "Data engineer needed for Azure settlement pipelines and Java development"
-    assert tailor_module.research_context(source, posting, "Target Bank")[1] == "Example Payments"
+    assert tailor_module.research_context(source, posting)[1] == {"Example Health": [], "Example Payments": []}
     monkeypatch.delenv("AIHAWK_TAILOR", raising=False)
     monkeypatch.setattr(tailor_module, "structured", fake_structured)
     monkeypatch.setattr(tailor_module, "to_pdf", fake_pdf)
@@ -691,3 +694,79 @@ def test_older_project_leads_its_role_and_tech_stays_with_its_employer(tmp_path:
     assert result.text.index(current) < result.text.index(headline) < result.text.index(supporting)
     assert education in result.text
     assert result.kept[0][0] == current and "Azure" in result.kept[0][1]
+
+
+def test_tailor_rewrites_italic_project_headings_and_moves_whole_blocks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "resume.docx"
+    document = Document()
+    document.add_heading("Experience", level=1)
+    document.add_heading("Example Compute", level=1)
+    document.add_paragraph("Staff Software Engineer\tSan Francisco, CA | Oct 2025 - Present")
+    document.add_paragraph().add_run("Compute Services - Scheduling").italic = True
+    document.add_paragraph("Maintained Python services for job scheduling.", style="List Bullet")
+    document.add_paragraph("Example Systems • Senior Systems Engineer\tRemote | 2018 - 2025")
+    document.add_paragraph().add_run("Storage Services - Backup Automation").italic = True
+    backup = "Built recovery checks for backup automation."
+    document.add_paragraph(backup, style="List Bullet")
+    document.add_paragraph().add_run("Accelerator Platform - Host Infrastructure").italic = True
+    virtualization = "Designed KVM virtualization for GPU workers with host memory isolation."
+    document.add_paragraph(virtualization, style="List Bullet")
+    document.save(source)
+
+    async def fake_structured(_client, _model, _system, user, name, _schema, _tokens):
+        if name == "fixed_bullets":
+            return {"bullets": []}
+        assert "[T1] Staff Software Engineer\n[P1] Compute Services" in user
+        assert "[P3] Accelerator Platform - Host Infrastructure\n[B3] Designed KVM" in user
+        return {
+            "order": [3, 2, 1], "headline": 3,
+            "projects": [{"id": 1, "text": "Unrelated Product - Scheduling"}, {"id": 3, "text": "Accelerator Platform - KVM Virtualization"}],
+        }
+
+    posting = "Build KVM-based compute virtualization infrastructure"
+    assert tailor_module.research_context(source, posting)[1] == {
+        "Example Compute": ["Compute Services"], "Example Systems": ["Storage Services", "Accelerator Platform"],
+    }
+    monkeypatch.delenv("AIHAWK_TAILOR", raising=False)
+    monkeypatch.setattr(tailor_module, "structured", fake_structured)
+    monkeypatch.setattr(tailor_module, "to_pdf", fake_pdf)
+    result = asyncio.run(tailor_module.tailor(None, "model", source, posting, "Systems Engineer", "Target", tmp_path / "out"))
+    paragraphs = Document(result.docx).paragraphs
+    assert paragraphs[3].text == "Compute Services - Scheduling"
+    assert paragraphs[5].text.startswith("Example Systems • Senior Systems Engineer")
+    assert paragraphs[6].text == "Accelerator Platform - KVM Virtualization" and paragraphs[6].runs[0].italic
+    assert [p.text for p in paragraphs[7:]] == [virtualization, "Storage Services - Backup Automation", backup]
+    assert result.projects_moved == 1 and len(result.projects) == 1 and len(result.kept) == 1
+
+
+def test_skills_deduplicate_cloud_names_and_split_oversized_model_categories(monkeypatch: pytest.MonkeyPatch) -> None:
+    document = Document()
+    document.add_heading("Skills", level=1)
+    row = document.add_paragraph(style="List Bullet")
+    row.add_run("Systems:").bold = True
+    row.add_run(" AWS EC2, Linux Kernel, NUMA")
+    overloaded = [
+        "CI/CD", "Git", "Linux Kernel", "Amazon Linux", "RHEL", "DAMON", "DAMOS", "NUMA", "CXL", "HugeTLB", "THP", "CMA",
+        "zswap", "Virtual Memory", "KVM", "QEMU", "Cloud Hypervisor", "EPT", "VFIO", "IOMMU", "DMA", "eBPF", "perf", "ftrace",
+        "Memory Profiling", "Page Migration", "RCU", "Synchronization", "Concurrent Programming", "Kconfig", "KUnit", "kselftest",
+    ]
+    experience = ["Worked with " + ", ".join(overloaded) + ".", "Ran workloads on AWS EC2 and administered EC2 instances in AWS.", "Used Rust."]
+
+    async def fake_structured(*_args):
+        return {"groups": [
+            {"label": "Systems Tooling & Release Automation", "items": overloaded},
+            {"label": "Cloud", "items": ["AWS EC2", "AWS", "EC2"]},
+            {"label": "Languages", "items": ["Rust"]},
+        ]}
+
+    monkeypatch.setattr(tailor_module, "structured", fake_structured)
+    asyncio.run(tailor_module.tailor_skills(None, "model", document, "KVM and AWS EC2", ["AWS EC2"], experience))
+    rows = tailor_module.skill_lines_of(document)
+    items = [item for line in rows for item in line.items]
+    assert set(items) == {*overloaded, "Amazon EC2", "Rust"}
+    assert len(items) == len(set(items))
+    assert all(len(line.items) <= tailor_module.SKILL_ROW_ITEMS and len(line.bullet.text) <= tailor_module.SKILL_ROW_CHARS for line in rows)
+    assert {"Memory Management", "Virtualization", "Release Automation", "Linux & Kernels"} <= {line.lead.strip("* :") for line in rows}
+    assert all(line.bullet.paragraph.style.name == "List Bullet" and line.bullet.paragraph.runs[0].bold for line in rows)
+    fallback = tailor_module.experience_skill_groups(["Amazon EC2", "CI/CD", "Git"], experience)
+    assert {group.label for group in fallback} == {"Cloud", "Release Automation"}
