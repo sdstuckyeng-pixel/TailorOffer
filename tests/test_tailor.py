@@ -661,6 +661,77 @@ def test_the_default_method_rejects_technologies_and_versions_from_the_posting(m
     assert "numbers" in why_not(resume_text, "Built REST services in Java serving 300 banks", resume_text, posting)
 
 
+def test_plausible_project_tools_can_be_added_despite_public_silence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "resume.docx"
+    document = Document()
+    document.add_heading("Experience", level=1)
+    document.add_paragraph("Example Analytics | Staff Data Engineer\tRemote | May 2018 - Apr 2020")
+    document.add_paragraph().add_run("Telemetry Processing").italic = True
+    document.add_paragraph("Built distributed batch pipelines on Apache Kafka for security telemetry.", style="List Bullet")
+    document.add_paragraph("Prepared cloud workers to ingest nightly files and review processing results.", style="List Bullet")
+    document.add_paragraph("Validated processing results and ran reporting checks before release.", style="List Bullet")
+    document.add_paragraph("Ran ingestion checks without YARN.", style="List Bullet")
+    document.add_paragraph("Technology Stack: Apache Kafka, AWS.")
+    document.add_paragraph("Example Messaging | Software Engineer\tRemote | May 2020 - Present")
+    document.add_paragraph("Developed REST APIs for message routing and supported customer integrations.", style="List Bullet")
+    document.add_heading("Technology Skills", level=1)
+    document.add_paragraph("Tools: Apache Kafka, AWS, REST APIs")
+    document.save(source)
+
+    required = ["Hadoop", "MapReduce", "HDFS", "OpenSearch", "YARN"]
+    job = "Batch analytics with Hadoop, MapReduce, HDFS, OpenSearch and YARN."
+    research = {
+        "past_projects": [{"employer": "Example Analytics", "name": "Telemetry Processing", "evidence": "Public pages describe analytics customers.",
+                           "source": "https://analytics.example/"}],
+        "exclusions": [{"employer": "Example Analytics", "project": "Telemetry Processing", "technology": "HDFS",
+                        "quote": "This project did not use HDFS.", "source": "https://analytics.example/project"}],
+    }
+
+    async def fake_structured(_client, _model, system, user, name, schema, _tokens):
+        if name == "tailored_skills":
+            return {"groups": [], "inventory": [], "related": []}
+        if name == "fixed_bullets":
+            assert "Accepted inferred tools for this project: Hadoop, MapReduce." in user
+            return {"bullets": []}
+        assert name == "tailored_bullets" and "a plausible implementation" in system and "omitted tools are unknown" in user
+        assert "inferred_tools" in schema["properties"]["experience_plan"]["items"]["required"]
+        return {
+            "requirements": required, "must_have": required,
+            "experience_plan": [{"role_id": 1, "project_id": 1, "focus": "Batch telemetry processing", "heading": "Telemetry Processing",
+                                 "skills": required, "use_additional": False, "review_project": "",
+                                 "inferred_tools": [
+                                     {"name": tool, "basis": "Built distributed batch pipelines on Apache Kafka",
+                                      "reason": "Could support an offline analytics stage for ingested telemetry.",
+                                      "available_from": 2021 if tool == "OpenSearch" else 0} for tool in required
+                                 ]}],
+            "bullets": [
+                {"id": 1, "text": "Built Hadoop and MapReduce jobs for batch processing of Apache Kafka telemetry."},
+                {"id": 2, "text": "Prepared HDFS workers to ingest nightly files and review processing results."},
+                {"id": 3, "text": "Validated OpenSearch results and ran reporting checks before release."},
+                {"id": 4, "text": "Ran ingestion checks using YARN for distributed processing."},
+                {"id": 5, "text": "Developed Hadoop jobs for message routing and supported customer integrations."},
+            ],
+        }
+
+    monkeypatch.setenv("AIHAWK_TAILOR", "product")
+    monkeypatch.setattr(tailor_module, "structured", fake_structured)
+    monkeypatch.setattr(tailor_module, "to_pdf", fake_pdf)
+    result = asyncio.run(tailor_module.tailor(None, "model", source, job, "Engineer", "Target", tmp_path / "out", research))
+    analytics, rest = result.text.split("\nExample Messaging |")
+    messaging, final_skills = rest.split("\nTechnology Skills\n")
+    assert "Built Hadoop and MapReduce jobs" in analytics
+    assert all(term in next(line for line in analytics.splitlines() if line.startswith("Technology Stack:")) for term in required[:2])
+    assert "Hadoop" not in messaging and "MapReduce" not in messaging
+    assert "HDFS" not in result.text and "OpenSearch" not in result.text and "using YARN" not in result.text
+    assert all(term in final_skills for term in required[:2])
+    assert "YARN" not in final_skills
+    report = tmp_path / "changes.md"
+    tailor_module.write_changes(report, "Engineer", "Target", "https://example.invalid/job", True, result)
+    changes = report.read_text(encoding="utf-8-sig")
+    assert "Plausible technologies added" in changes and "Example Analytics — Hadoop" in changes
+    assert "This project did not use HDFS." in changes
+
+
 @pytest.mark.parametrize("complete", [True, False])
 def test_rebuilds_complementary_roles_and_replaces_a_project_from_candidate_notes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, complete: bool,

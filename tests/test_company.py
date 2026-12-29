@@ -15,7 +15,7 @@ def test_research_uses_role_specific_sources_and_cache(tmp_path: Path, monkeypat
     async def gather(employer, title, technologies, *, prior=False, products=()):
         searches.append((employer, title, technologies, prior, products))
         link = {"Target": target, "Previous": "https://previous.example/blog/payments", "Recent": latest}[employer]
-        return [(link, "Public engineering article")]
+        return [(link, "We did not use Azure. This public page does not document Hadoop.")]
 
     async def structured(_client, _model, _system, user, _name, _schema):
         assert all(f"SOURCE {url}" in user for url in (target, prior, latest))
@@ -27,6 +27,12 @@ def test_research_uses_role_specific_sources_and_cache(tmp_path: Path, monkeypat
                 {**supported, "source": target, "employer": "Previous"},
                 {**supported, "source": prior, "employer": "Recent"},
                 {**supported, "source": prior, "employer": "Previous"},
+            ],
+            "exclusions": [
+                {"employer": "Previous", "project": "Payments", "technology": "Azure", "quote": "We did not use Azure.", "source": prior},
+                {"employer": "Previous", "project": "Payments", "technology": "Hadoop", "quote": "This public page does not document Hadoop.", "source": prior},
+                {"employer": "Previous", "project": "Payments", "technology": "Java", "quote": "We did not use Java.", "source": prior},
+                {"employer": "Previous", "project": "Another project", "technology": "Azure", "quote": "We did not use Azure.", "source": prior},
             ],
             "sources": [target, prior, latest, "https://target.example/unread"],
         }
@@ -49,6 +55,8 @@ def test_research_uses_role_specific_sources_and_cache(tmp_path: Path, monkeypat
     assert [project["source"] for project in result["projects"]] == [target]
     assert [project["source"] for project in result["past_projects"]] == [prior]
     assert result["sources"] == [target, prior, latest]
+    assert [row["technology"] for row in result["exclusions"]] == ["Azure"]
+    assert "omitted tools are unknown" in company.research_text(result)
     assert target in company.research_text(result)
     asyncio.run(research("Build payroll pipelines"))
     assert len(searches) == 6

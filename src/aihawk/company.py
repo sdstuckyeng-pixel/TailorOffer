@@ -29,6 +29,7 @@ GATHER_S = 45.0
 PAGE_CHARS = 3500
 PAGES = 4
 KEEP_DAYS = 30
+RESEARCH_VERSION = 2
 # Sites whose pages say nothing a company's own pages and Wikipedia do not say better, or that refuse to be read.
 SKIPPED = ("linkedin.com", "glassdoor.", "indeed.com", "ziprecruiter.", "facebook.com", "twitter.com", "x.com", "youtube.com", "instagram.com")
 
@@ -49,11 +50,21 @@ PAST_PROJECTS = {
         "required": [*PROJECTS["items"]["required"], "employer"],
     },
 }
+EXCLUSIONS = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {key: {"type": "string"} for key in ("employer", "project", "technology", "quote", "source")},
+        "required": ["employer", "project", "technology", "quote", "source"],
+        "additionalProperties": False,
+    },
+}
 SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
     "required": [
-        "industry", "products_and_customers", "business_model", "domain_concepts", "tech_stack", "priorities", "projects", "past_projects", "sources",
+        "industry", "products_and_customers", "business_model", "domain_concepts", "tech_stack", "priorities", "projects", "past_projects",
+        "exclusions", "sources",
     ],
     "properties": {
         "industry": {"type": "string"},
@@ -64,6 +75,7 @@ SCHEMA: dict[str, Any] = {
         "priorities": {"type": "string"},
         "projects": PROJECTS,
         "past_projects": PAST_PROJECTS,
+        "exclusions": EXCLUSIONS,
         "sources": {"type": "array", "items": {"type": "string"}},
     },
 }
@@ -81,11 +93,24 @@ Prefer first-party engineering articles, product documentation and public reposi
 - projects: up to three relevant real target-company projects. Give each one's name, source URL from the target-company
   pages, and concise evidence about its scope, dates and technologies where documented. Explain how it relates to the role.
 - past_projects: the relevant projects and products from each resume employer's pages, in the same format with the exact
-  employer name as supplied. Compare their work with the target problems and stack, irrespective of employment dates. Use
-  the named products from the resume to guide the comparison. Public sources can establish product and technology context;
-  the resume establishes the candidate's own involvement.
+  employer name as supplied. Summarize affirmative facts about the product, users, or engineering problem. Product and
+  marketing pages often omit internal tooling. Avoid boilerplate describing which requested tools the page does not mention.
+- exclusions: only explicit first-party statements that rule out a technology for a named past project. Give the exact
+  employer and project from the resume-employer input, the technology, a verbatim quote, and its URL. Leave this list empty
+  when a page is silent, generic, about a different team or time, or simply names another technology.
 - sources: links from the pages that support the report.
-Leave any claim or project out if the organization, team or technology connection cannot be supported by the source."""
+Keep this report focused on what the pages establish about the companies. This research provides context for tailoring and
+does not limit the possible internal tools to those named on public pages."""
+
+
+def explicitly_excludes(text: str, technology: str) -> bool:
+    """Recognize a statement of non-use, rather than absence of documentation about a tool."""
+    tool = rf"(?<![\w+#]){re.escape(technology)}(?![\w+#]|\.\w)"
+    action = r"(?:use|run|deploy|adopt|install|implement|support|allow)"
+    result = r"(?:used|run|deployed|adopted|installed|implemented|supported|allowed)"
+    before = rf"\b(?:(?:(?:do|does|did|can|could|would)\s+not|never|didn't|doesn't|don't)\s+{action}|without\s+using|no\s+use\s+of)\s+"
+    after = rf"\s+(?:(?:was|were|is|are)\s+(?:not|never)\s+{result}|(?:was|is)\s+(?:prohibited|forbidden|ruled out))\b"
+    return bool(re.search(rf"(?:{before}(?:any\s+)?{tool}|{tool}{after}|\b(?:no|without)\s+{tool}(?=\s*(?:[.;!?]|$)))", text, re.IGNORECASE))
 
 
 def _slug(company: str) -> str:
@@ -183,7 +208,7 @@ async def research(
 ) -> dict[str, Any]:
     """Research the target and the employers and products named in the resume."""
     employers = employers or {}
-    key = json.dumps([company, title, posting, posting_url, employers], ensure_ascii=False, sort_keys=True)
+    key = json.dumps([RESEARCH_VERSION, company, title, posting, posting_url, employers], ensure_ascii=False, sort_keys=True)
     digest = hashlib.sha256(key.encode()).hexdigest()[:16]
     path = keep / f"{_slug(company)}-{digest}.json"
     try:
@@ -209,7 +234,7 @@ async def research(
     input_text += "\n" + "\n\n".join(f"SOURCE {link}\n{text}" for link, text in pages)
     sources_by_employer = {}
     for employer, public_pages in zip(employers, employer_pages, strict=True):
-        sources_by_employer[employer] = {link for link, _ in public_pages}
+        sources_by_employer[employer] = dict(public_pages)
         if public_pages:
             products = ", ".join(employers[employer]) or "(none named)"
             input_text += f"\n\nRESUME EMPLOYER ({employer}), PRODUCTS ({products}):\n"
@@ -228,9 +253,18 @@ async def research(
             if project["source"] in links:
                 projects.append(project)
         found[key] = projects
+    exclusions = []
+    for row in found.get("exclusions", []):
+        if not isinstance(row, dict) or not all(isinstance(row.get(field), str) and row[field].strip() for field in EXCLUSIONS["items"]["required"]):
+            continue
+        page = sources_by_employer.get(row["employer"], {}).get(row["source"], "")
+        quote = " ".join(row["quote"].split())
+        if row["project"] in employers.get(row["employer"], []) and quote in " ".join(page.split()) and explicitly_excludes(quote, row["technology"]):
+            exclusions.append(row)
+    found["exclusions"] = exclusions
     if not pages:
         found["tech_stack"] = []
-    verified = target_links.union(*sources_by_employer.values())
+    verified = target_links.union(*(set(pages) for pages in sources_by_employer.values()))
     found["sources"] = [link for link in found.get("sources", []) if link in verified]
     keep.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=keep) as temp:
@@ -252,7 +286,9 @@ def research_text(found: dict[str, Any]) -> str:
             f"Domain concepts: {', '.join(found.get('domain_concepts', []))}",
             f"Documented technology use: {', '.join(found.get('tech_stack', []))}",
             f"Current priorities: {found.get('priorities', '')}",
+            "Public pages describe selected systems; omitted tools are unknown.",
             *project_notes(found),
+            *exclusion_notes(found),
         ]
     )
 
@@ -262,4 +298,11 @@ def project_notes(found: dict[str, Any]) -> list[str]:
         f"- {project.get('employer', label)} project **{project['name']}**. {project['evidence']} {project['source']}"
         for label, key in (("Target company", "projects"), ("Resume employer", "past_projects"))
         for project in found.get(key, [])
+    ]
+
+
+def exclusion_notes(found: dict[str, Any]) -> list[str]:
+    return [
+        f"- {row['employer']} project **{row['project']}**, {row['technology']}: “{row['quote']}” {row['source']}"
+        for row in found.get("exclusions", [])
     ]
