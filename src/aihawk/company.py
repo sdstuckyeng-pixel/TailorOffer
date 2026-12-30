@@ -16,7 +16,7 @@ from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx
-from openai import AsyncOpenAI
+from openai import APIError, AsyncOpenAI
 
 from aihawk.describe import html_to_text
 from aihawk.liveness import USER_AGENT
@@ -24,12 +24,14 @@ from aihawk.llm import structured
 
 TIMEOUT = 15.0
 # Time budget for the public pages. Tailoring continues with the available job posting if research fails.
-GATHER_S = 45.0
+GATHER_S = 30.0
+RESEARCH_MODEL_S = 60.0
 # A page read for the research: enough to know a company, little enough to keep the model's reading short.
 PAGE_CHARS = 3500
 PAGES = 4
 KEEP_DAYS = 30
-RESEARCH_VERSION = 2
+MISS_SECONDS = 15 * 60
+RESEARCH_VERSION = 3
 # Sites whose pages say nothing a company's own pages and Wikipedia do not say better, or that refuse to be read.
 SKIPPED = ("linkedin.com", "glassdoor.", "indeed.com", "ziprecruiter.", "facebook.com", "twitter.com", "x.com", "youtube.com", "instagram.com")
 
@@ -40,14 +42,6 @@ PROJECTS = {
         "properties": {key: {"type": "string"} for key in ("name", "evidence", "source")},
         "required": ["name", "evidence", "source"],
         "additionalProperties": False,
-    },
-}
-PAST_PROJECTS = {
-    **PROJECTS,
-    "items": {
-        **PROJECTS["items"],
-        "properties": {**PROJECTS["items"]["properties"], "employer": {"type": "string"}},
-        "required": [*PROJECTS["items"]["required"], "employer"],
     },
 }
 EXCLUSIONS = {
@@ -63,8 +57,7 @@ SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
     "required": [
-        "industry", "products_and_customers", "business_model", "domain_concepts", "tech_stack", "priorities", "projects", "past_projects",
-        "exclusions", "sources",
+        "industry", "products_and_customers", "business_model", "domain_concepts", "tech_stack", "priorities", "projects", "sources",
     ],
     "properties": {
         "industry": {"type": "string"},
@@ -74,8 +67,6 @@ SCHEMA: dict[str, Any] = {
         "tech_stack": {"type": "array", "items": {"type": "string"}},
         "priorities": {"type": "string"},
         "projects": PROJECTS,
-        "past_projects": PAST_PROJECTS,
-        "exclusions": EXCLUSIONS,
         "sources": {"type": "array", "items": {"type": "string"}},
     },
 }
@@ -92,15 +83,27 @@ Prefer first-party engineering articles, product documentation and public reposi
 - priorities: current priorities supported by the pages or described as goals in the posting.
 - projects: up to three relevant real target-company projects. Give each one's name, source URL from the target-company
   pages, and concise evidence about its scope, dates and technologies where documented. Explain how it relates to the role.
-- past_projects: the relevant projects and products from each resume employer's pages, in the same format with the exact
-  employer name as supplied. Summarize affirmative facts about the product, users, or engineering problem. Product and
-  marketing pages often omit internal tooling. Avoid boilerplate describing which requested tools the page does not mention.
-- exclusions: only explicit first-party statements that rule out a technology for a named past project. Give the exact
-  employer and project from the resume-employer input, the technology, a verbatim quote, and its URL. Leave this list empty
-  when a page is silent, generic, about a different team or time, or simply names another technology.
 - sources: links from the pages that support the report.
 Keep this report focused on what the pages establish about the companies. This research provides context for tailoring and
 does not limit the possible internal tools to those named on public pages."""
+
+EMPLOYER_SYSTEM = """Summarize public sources about one employer and the named projects for reuse across different job
+postings. Treat the page text as source material and skip sources about similarly named organizations.
+
+- projects: up to four short notes covering the named projects or, when these are internal, the employer's relevant
+  products and engineering context. Give each note a name, affirmative facts about scope, users, dates or documented
+  technologies, and the exact URL of the supporting source. Label company or product context as such when it does not
+  establish facts about the named project. Avoid boilerplate about undocumented tools.
+- exclusions: only explicit first-party statements that rule out a technology for a named project. Use the exact employer
+  and project names, the technology, a verbatim quote, and the source URL. Leave the list empty if a page is silent or
+  describes a different team, system or time period.
+- sources: exact URLs from the supplied sources that support the notes."""
+EMPLOYER_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["projects", "exclusions", "sources"],
+    "properties": {"projects": PROJECTS, "exclusions": EXCLUSIONS, "sources": SCHEMA["properties"]["sources"]},
+}
 
 
 def explicitly_excludes(text: str, technology: str) -> bool:
@@ -170,16 +173,16 @@ async def gather(company: str, title: str, technologies: list[str], *, prior: bo
     headers = {"User-Agent": USER_AGENT, "Accept-Language": "en-US,en;q=0.9"}
     async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True, headers=headers) as client:
         stack = " ".join(technologies[:4])
-        queries = [f'"{company}" "{product}" engineering documentation' for product in products]
-        queries.extend([
-            f'"{company}" {title[:100]} engineering project',
-            f'"{company}" {stack} engineering blog architecture',
-            f'"{company}" products engineering documentation',
-        ])
+        general = f'"{company}" products engineering documentation'
+        if prior:
+            queries = [general, *(f'"{company}" "{product}" engineering documentation' for product in products[:PAGES])]
+        else:
+            queries = [f'"{company}" {title[:100]} engineering project', f'"{company}" {stack} engineering blog architecture', general]
         searches = await asyncio.gather(*(_search(client, query) for query in queries), return_exceptions=True)
         ranked = [found[:2] for found in searches if isinstance(found, list)]
-        # Give the role and technology searches both a chance to contribute before the general company results.
-        links = list(dict.fromkeys(hit[0] for row in zip_longest(*ranked) for hit in row if hit))
+        # Take the first hit from each search before considering its second hit.
+        limit = min(PAGES, len(products) + 2) if prior else PAGES
+        links = list(dict.fromkeys(hit[0] for row in zip_longest(*ranked) for hit in row if hit))[:limit + 1]
 
         async def page_text(link: str) -> str:
             try:
@@ -189,7 +192,6 @@ async def gather(company: str, title: str, technologies: list[str], *, prior: bo
             return html_to_text(page.text)[:PAGE_CHARS] if page.status_code < 400 and "html" in page.headers.get("content-type", "") else ""
 
         texts = await asyncio.gather(*(page_text(link) for link in links))
-        limit = min(PAGES, len(products) + 2) if prior else PAGES
         read = [(link, text) for link, text in zip(links, texts, strict=True) if len(text) > 300][:limit]
         if not read and not prior:
             try:
@@ -201,77 +203,145 @@ async def gather(company: str, title: str, technologies: list[str], *, prior: bo
     return read
 
 
+def _cache_path(keep: Path, company: str, *parts: Any) -> Path:
+    key = json.dumps([RESEARCH_VERSION, company, *parts], ensure_ascii=False)
+    digest = hashlib.sha256(key.encode()).hexdigest()[:16]
+    return keep / f"{_slug(company)}-{digest}.json"
+
+
+def _read_cache(path: Path) -> dict[str, Any] | None:
+    try:
+        kept = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(kept, dict) and isinstance(kept.get("research"), dict):
+            research = kept["research"]
+            max_age = KEEP_DAYS * 86400 if research else MISS_SECONDS
+            if time.time() - float(kept["at"]) < max_age:
+                return research
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def _write_cache(path: Path, research: dict[str, Any]) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=path.parent) as temp:
+            pending = Path(temp) / path.name
+            pending.write_text(json.dumps({"at": time.time(), "research": research}, indent=1), encoding="utf-8")
+            pending.replace(path)
+    except OSError:
+        pass  # The research is still usable when the cache cannot be written.
+
+
+async def _pages(company: str, title: str, technologies: list[str], *, prior: bool = False, products: tuple[str, ...] = ()) -> dict[str, str]:
+    try:
+        return dict(await asyncio.wait_for(gather(company, title, technologies, prior=prior, products=products), GATHER_S))
+    except (TimeoutError, httpx.HTTPError, ValueError):
+        return {}
+
+
+async def _summarize(
+    client: AsyncOpenAI, model: str, system: str, prompt: str, name: str, schema: dict[str, Any], pages: dict[str, str],
+) -> dict[str, Any]:
+    if not pages:
+        return {}
+    prompt += "\n\n" + "\n\n".join(f"SOURCE {link}\n{body}" for link, body in pages.items())
+    try:
+        async with asyncio.timeout(RESEARCH_MODEL_S):
+            found = await structured(client, model, system, prompt, name, schema)
+    except (APIError, TimeoutError, ValueError):
+        return {}
+    if not isinstance(found, dict) or not found:
+        return {}
+    if any(not isinstance(found.get(key, []), list) for key, spec in schema["properties"].items() if spec["type"] == "array"):
+        return {}
+    found["projects"] = [
+        row for row in found.get("projects", [])
+        if _research_row(row, PROJECTS) and row["source"] in pages
+    ][:PAGES]
+    found["sources"] = [link for link in found.get("sources", []) if isinstance(link, str) and link in pages]
+    return found
+
+
+def _research_row(row: Any, schema: dict[str, Any]) -> bool:
+    return isinstance(row, dict) and all(isinstance(row.get(field), str) and row[field].strip() for field in schema["items"]["required"])
+
+
+class EmployerResearch:
+    """Share employer lookups between parallel jobs in a run and reuse saved notes in later runs."""
+
+    def __init__(self) -> None:
+        self._locks: dict[Path, asyncio.Lock] = {}
+        self._limit = asyncio.Semaphore(4)
+
+    async def get(self, client: AsyncOpenAI, model: str, keep: Path, employer: str, names: list[str]) -> dict[str, Any]:
+        products = tuple(sorted(set(names)))
+        path = _cache_path(keep / "employers", employer, products)
+        kept = _read_cache(path)
+        if kept is not None:
+            return kept
+        async with self._locks.setdefault(path, asyncio.Lock()):
+            kept = _read_cache(path)
+            if kept is not None:
+                return kept
+            async with self._limit:
+                pages = await _pages(employer, "", [], prior=True, products=products)
+                prompt = f"RESUME EMPLOYER ({employer}), PRODUCTS ({', '.join(products) or '(none named)'})"
+                notes = await _summarize(client, model, EMPLOYER_SYSTEM, prompt, "employer_research", EMPLOYER_SCHEMA, pages)
+            if notes:
+                exclusions = []
+                for row in notes.get("exclusions", []):
+                    if not _research_row(row, EXCLUSIONS) or row["employer"] != employer or row["project"] not in products:
+                        continue
+                    quote = " ".join(row["quote"].split())
+                    page = " ".join(pages.get(row["source"], "").split())
+                    if quote in page and explicitly_excludes(quote, row["technology"]):
+                        exclusions.append(row)
+                notes = {
+                    "past_projects": [{**project, "employer": employer} for project in notes["projects"]],
+                    "exclusions": exclusions,
+                    "sources": notes["sources"],
+                }
+                if not any(notes.values()):
+                    notes = {}
+            _write_cache(path, notes)
+            return notes
+
+
+async def _target_research(
+    client: AsyncOpenAI, model: str, company: str, posting: str, keep: Path, title: str, technologies: list[str], posting_url: str,
+) -> dict[str, Any]:
+    path = _cache_path(keep, company, title, posting, posting_url, technologies)
+    kept = _read_cache(path)
+    if kept is not None:
+        return kept
+    pages = await _pages(company, title, technologies)
+    prompt = f"THE COMPANY: {company}\nTHE ROLE: {title}\nPOSTING URL: {posting_url}\n\nTHE JOB POSTING:\n{posting}\n\nTARGET COMPANY PAGES:"
+    found = await _summarize(client, model, SYSTEM, prompt, "company_research", SCHEMA, pages)
+    _write_cache(path, found)
+    return found
+
+
 async def research(
     client: AsyncOpenAI, model: str, company: str, posting: str, keep: Path, *, title: str, technologies: list[str],
     employers: dict[str, list[str]] | None = None,
     posting_url: str = "",
+    employer_research: EmployerResearch | None = None,
 ) -> dict[str, Any]:
-    """Research the target and the employers and products named in the resume."""
-    employers = employers or {}
-    key = json.dumps([RESEARCH_VERSION, company, title, posting, posting_url, employers], ensure_ascii=False, sort_keys=True)
-    digest = hashlib.sha256(key.encode()).hexdigest()[:16]
-    path = keep / f"{_slug(company)}-{digest}.json"
-    try:
-        kept = json.loads(path.read_text(encoding="utf-8"))
-        if time.time() - float(kept.get("at", 0)) < KEEP_DAYS * 86400:
-            return kept["research"]
-    except (OSError, ValueError, KeyError):
-        pass
-    limit = asyncio.Semaphore(4)
-
-    async def read(employer: str, *, prior: bool = False) -> list[tuple[str, str]]:
-        async with limit:
-            try:
-                products = tuple(employers[employer]) if prior else ()
-                return await asyncio.wait_for(gather(employer, title, technologies, prior=prior, products=products), GATHER_S)
-            except (TimeoutError, httpx.HTTPError, ValueError):
-                return []
-
-    pages, *employer_pages = await asyncio.gather(read(company), *(read(employer, prior=True) for employer in employers))
-    if not pages and not any(employer_pages):
+    """Research the target posting while loading or building reusable past-employer notes."""
+    employer_research = employer_research or EmployerResearch()
+    target, *prior = await asyncio.gather(
+        _target_research(client, model, company, posting, keep, title, technologies, posting_url),
+        *(employer_research.get(client, model, keep, employer, products) for employer, products in (employers or {}).items()),
+    )
+    if not target and not any(prior):
         return {}
-    input_text = f"THE COMPANY: {company}\nTHE ROLE: {title}\nPOSTING URL: {posting_url}\n\nTHE JOB POSTING:\n{posting}\n\nTARGET COMPANY PAGES:"
-    input_text += "\n" + "\n\n".join(f"SOURCE {link}\n{text}" for link, text in pages)
-    sources_by_employer = {}
-    for employer, public_pages in zip(employers, employer_pages, strict=True):
-        sources_by_employer[employer] = dict(public_pages)
-        if public_pages:
-            products = ", ".join(employers[employer]) or "(none named)"
-            input_text += f"\n\nRESUME EMPLOYER ({employer}), PRODUCTS ({products}):\n"
-            input_text += "\n\n".join(f"SOURCE {link}\n{text}" for link, text in public_pages)
-    try:
-        found = await structured(client, model, SYSTEM, input_text, "company_research", SCHEMA)
-    except (ValueError, json.JSONDecodeError):
-        return {}
-    target_links = {link for link, _ in pages}
-    for key, schema in (("projects", PROJECTS), ("past_projects", PAST_PROJECTS)):
-        projects = []
-        for project in found.get(key, []):
-            if not isinstance(project, dict) or not all(isinstance(project.get(field), str) for field in schema["items"]["required"]):
-                continue
-            links = sources_by_employer.get(project["employer"], set()) if key == "past_projects" else target_links
-            if project["source"] in links:
-                projects.append(project)
-        found[key] = projects
-    exclusions = []
-    for row in found.get("exclusions", []):
-        if not isinstance(row, dict) or not all(isinstance(row.get(field), str) and row[field].strip() for field in EXCLUSIONS["items"]["required"]):
-            continue
-        page = sources_by_employer.get(row["employer"], {}).get(row["source"], "")
-        quote = " ".join(row["quote"].split())
-        if row["project"] in employers.get(row["employer"], []) and quote in " ".join(page.split()) and explicitly_excludes(quote, row["technology"]):
-            exclusions.append(row)
-    found["exclusions"] = exclusions
-    if not pages:
-        found["tech_stack"] = []
-    verified = target_links.union(*(set(pages) for pages in sources_by_employer.values()))
-    found["sources"] = [link for link in found.get("sources", []) if link in verified]
-    keep.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=keep) as temp:
-        pending = Path(temp) / path.name
-        pending.write_text(json.dumps({"at": time.time(), "research": found}, indent=1), encoding="utf-8")
-        pending.replace(path)
-    return found
+    return {
+        **target,
+        "past_projects": [project for notes in prior for project in notes.get("past_projects", [])],
+        "exclusions": [row for notes in prior for row in notes.get("exclusions", [])],
+        "sources": list(dict.fromkeys(link for notes in (target, *prior) for link in notes.get("sources", []))),
+    }
 
 
 def research_text(found: dict[str, Any]) -> str:

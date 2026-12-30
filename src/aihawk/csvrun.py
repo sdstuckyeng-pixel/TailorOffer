@@ -41,6 +41,7 @@ from openai import OpenAIError
 from aihawk import apply as apply_module
 from aihawk.apply import site_of, why_not_sent
 from aihawk.ask_discord import Discord, DiscordError, load_settings, looks_like_user_id, save_settings
+from aihawk.company import EmployerResearch
 from aihawk.company import research as company_research
 from aihawk.config import DRY_RUN_ENV, ConfigError, default_home
 from aihawk.csvjobs import own_files, read_jobs_folder
@@ -234,6 +235,7 @@ class Runner:
         self.contact: dict[str, str] = {}
         self.out = project / "tailored"
         self.tailoring = asyncio.Semaphore(TAILORING)
+        self.employer_research = EmployerResearch()
         self.outcomes: Counter[str] = Counter()
         self.stop = False
         # The applying run's jobs: those still waiting their turn, each one's tailoring, the task of each being applied to,
@@ -298,15 +300,15 @@ class Runner:
         return Ready(pdf, pdf_text(pdf))
 
     async def research(self, job: Job, description: str) -> dict[str, Any]:
-        """Research the target team and the employers and products in the base resume."""
+        """Research the target team and load reusable notes on employers in the base resume."""
         if not description or tailor_mode() not in ("research", "product"):
             return {}
-        self.report.state(self.number_of(job), "Researching employers and products…")
+        self.report.state(self.number_of(job), "Researching the job and loading employer notes…")
         try:
             technologies, employers = await asyncio.to_thread(research_context, self.resume, description)
             return await company_research(
                 self.session.client, self.session.config.research_model, job.company, description, self.session.config.data_dir / "companies",
-                title=job.title, technologies=technologies, employers=employers, posting_url=job.url,
+                title=job.title, technologies=technologies, employers=employers, posting_url=job.url, employer_research=self.employer_research,
             )
         except Exception:  # noqa: BLE001  The tailoring goes on from the posting alone.
             return {}
@@ -380,10 +382,12 @@ class Runner:
             if self.as_is:
                 return self.as_it_is(number, job, folder)
             started = time.monotonic()
-            self.report.state(number, "Tailoring…")
             try:
                 found = await self.research(job, description)
+                rewrite_started = time.monotonic()
+                self.report.state(number, "Tailoring…")
                 result = await self.tailor_with_fallback(number, job, description, folder, found)
+                rewrite_seconds = time.monotonic() - rewrite_started - result.pdf_seconds
             except Exception as error:
                 if refused(error):
                     raise
@@ -395,6 +399,7 @@ class Runner:
             score = f"{match_score(result.requirements, result.text)}/{len(result.requirements)}" if result.requirements else ""
             edits = (len(result.changed) + len(result.summaries) + len(result.titles) + len(result.skills)
                      + len(result.headlines) + len(result.role_stacks))
+            say(number, f"Research {seconds(rewrite_started - started)}, rewrite {seconds(rewrite_seconds)}, PDF {seconds(result.pdf_seconds)}.")
             say(number, f"Tailored: {edits} resume edits, PDF made ({since(started)}). Saved in tailored\\{folder.name}")
             self.report.state(number, "Tailored" if description else "Tailored (no description)", score)
             return Ready(result.file, result.text)

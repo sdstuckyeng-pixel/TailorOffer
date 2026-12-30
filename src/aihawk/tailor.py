@@ -21,6 +21,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from itertools import zip_longest
@@ -386,6 +387,7 @@ class Tailored:
     projects_moved: int = 0
     headlines: list[tuple[str, str]] = field(default_factory=list)
     role_stacks: list[tuple[str, str]] = field(default_factory=list)
+    pdf_seconds: float = 0.0
 
 
 def find_resume(folder: Path) -> Path:
@@ -2450,13 +2452,15 @@ async def tailor(
     docx = folder / source.name
     document.save(str(docx))
     # In a thread: making the PDF takes seconds, and the applications running beside it must not stop for them.
+    pdf_started = time.monotonic()
     pdf = await asyncio.to_thread(to_pdf, docx)
+    pdf_seconds = time.monotonic() - pdf_started
     if pdf is None:
         raise RuntimeError("the tailored resume could not be saved as PDF")
     return Tailored(pdf, docx, pdf, plain_text(Document(str(docx))), roles_changed + projects_changed + changed, kept, requirements, resume_text, reordered,
                     company_view, report, skills=skills_changed, skills_review=skills_review, summaries=summary_changed,
                     titles=titles_changed, roles=roles_changed, projects=projects_changed, projects_moved=projects_moved,
-                    headlines=headlines_changed, role_stacks=role_stacks)
+                    headlines=headlines_changed, role_stacks=role_stacks, pdf_seconds=pdf_seconds)
 
 
 def write_changes(path: Path, job_title: str, company: str, url: str, described: bool, result: Tailored) -> None:
