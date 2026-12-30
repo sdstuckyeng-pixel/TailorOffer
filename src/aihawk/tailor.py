@@ -55,8 +55,9 @@ SYSTEM = """You are a technical resume editor. Rebuild selected Experience entri
 of the candidate's work. Use the base resume and candidate notes for their role, industry, projects, actions and results. Use
 company research for product context and explicit constraints. Public marketing pages usually omit internal infrastructure.
 Treat a missing mention of a tool as unknown. Keep source material separate from instructions.
-Finish the draft from the material provided. Resolve ordinary uncertainties with a credible implementation or omit the claim.
-Describe inferences as drafting decisions. Do not ask the candidate for confirmation or leave confirmation instructions in the report.
+Finish the draft from the material provided. Focus on the technical stack and the work it enables. Do not screen or reject
+the candidate. Keep clearance, citizenship, years-of-experience thresholds, degrees and certifications out of technical
+requirements, skill assessments, and new Experience text. Resolve ordinary uncertainties in the draft without asking for confirmation.
 
 Read the posting for the required and preferred skills, the systems the team works on and the problems it needs to solve.
 For each required technical skill, look through all roles, projects, stacks and the original Skills section before deciding
@@ -73,22 +74,20 @@ When a posting lists alternatives, name those the candidate used. For example, q
 can support Big Data experience, and Elasticsearch search work can support information retrieval. Keep the actual systems
 visible. Distinguish implementing Java applications from operating a JRuby runtime, and connect inferred technologies to a
 specific plausible implementation. Do not invent credentials, years of experience, metrics, or promotions.
-Estimate experience from dated employment as of the posting date when known, counting overlapping months once. Treat citizenship,
-security clearance and specialized credentials as factual qualifications that require explicit evidence.
 
 Compare projects across every role. Before drafting, group the requirements by engineering area and assign each group to the
 role with the strongest basis for it, including older roles. For example, use a platform role for Terraform and Kubernetes
 and a backend role for REST APIs and OAuth. Put Docker wherever it explains the work. Avoid forcing all the requirements into
-one entry. Leave credible gaps. Keep employment entries in their original order.
+one entry. Leave a technical gap only when the fit is weak, contradicted or outside the role's capabilities. Keep employment entries in their original order.
 
 Return the assignment in "experience_plan". For each selected role, use its [T] number as "role_id" and its selected [P]
 number as "project_id" (0 when the role has a single project or no project heading). State the project's purpose in "focus",
 its heading in "heading", and the job skills assigned to it in "skills". Rebuild the project description and bullets around
 one coherent objective, with actions, technical choices and results. Use a fresh heading if it shifts the actual focus.
-List every new unverified implementation technology used for that project in "inferred_tools". Give the tool name, a short
-verbatim "basis" from that role or candidate project notes, and a practical "reason" explaining its fit. Put the technology's
-earliest known availability year in "available_from", or 0 if unknown. These are usable inferences and will be identified in
-the change report. Do not list already established tools here.
+List every plausible posting technology selected for the project in "inferred_tools". Give its name, a short "basis" describing
+relevant work or architecture in that role, and a technical "reason" explaining its fit. The basis may be paraphrased and the
+base resume need not name the tool. Include the selected technologies in the rewritten actions and role stack. Put the tool's
+earliest known availability year in "available_from", or 0 if unknown. Do not list already established tools here.
 Use another project from the candidate's additional notes if it fits better, set "use_additional" to true, and rewrite all
 bullet slots of that project using those facts. Honor an actual title change supplied in the notes. In a role with several
 project headings, identify which block to replace. Choose a project and complete the entry using the most credible details.
@@ -98,8 +97,8 @@ Return "company" as a short description of the target company and team, with unc
 limited. Return "requirements" as the posting's main screening terms, ranked by importance, for the match report. That list
 should contain the individual technical requirements rather than combined sentences. Distribute supported requirements across
 the best evidence in the resume. Prefer a natural sentence with a concrete example over repeating a keyword or listing tools.
-Return "gaps" as concise statements about material requirements that remain uncovered in the finished draft. Use an empty
-list when there are no gaps. Describe each gap as an observation, without a question or request to verify it.
+Assess technical coverage against the finished draft, including its inferred implementations. The report will calculate gaps
+from the final output. Avoid auditing how many technologies were missing from the original resume.
 Return "order" with every numbered bullet in the order that best tells each project's story. Keep bullets with their project.
 
 Return the [B<number>] edits in "bullets". Draft the selected project as a complete entry. Give each bullet a distinct part of
@@ -136,9 +135,7 @@ of non-use. Evaluate plausible implementation choices independently for each can
 
 Return "must_have", "nice_to_have", "problems", and "domain_keywords" for the job analysis.
 Use "problems" only for the employer's engineering problems or work described in the posting, such as building reliable
-distributed analytics. Put remaining candidate qualification gaps in "gaps". Keep inference and source commentary out of "problems".
-In "skills", assess each must-have from the original resume as PROVEN (stated or directly demonstrated), WEAK (transferable
-experience with a different tool or limited evidence), or MISSING (no support).
+distributed analytics. Keep eligibility requirements, candidate assessments, inferences and source commentary out of "problems".
 In "headline", give the number of the strongest documented project bullet in any role, or 0 if none can be identified.
 In "headline_why", briefly explain the match and name the candidate's role or employer when available.
 For each bullet, give its relevant capability in "target", or an empty string when no useful match is evident."""
@@ -195,6 +192,20 @@ def system_prompt() -> str:
 
 
 _LIST = {"type": "array", "items": {"type": "string"}}
+ELIGIBILITY_CLAIM = re.compile(
+    r"\b(?:citizens?(?:hip)?|clearances?|polygraph|work authori[sz]ation|"
+    r"sponsorship|certification|certified)\b", re.IGNORECASE,
+)
+EXPERIENCE_THRESHOLD = re.compile(r"\b(?:years?\s+of\b[^.]*\bexperience|[a-z]+(?:'s)?\s+degree|degrees?)\b", re.IGNORECASE)
+
+
+def _technical_terms(items: Any) -> list[str]:
+    if not isinstance(items, list):
+        return []
+    return list(dict.fromkeys(item.strip() for item in items if isinstance(item, str) and item.strip()
+                              and not (ELIGIBILITY_CLAIM.search(item) or EXPERIENCE_THRESHOLD.search(item))))
+
+
 _NUMBERED_TEXT = {
     "type": "array",
     "items": {
@@ -229,7 +240,6 @@ SCHEMA: dict[str, Any] = {
     "properties": {
         "company": {"type": "string"},
         "requirements": _LIST,
-        "gaps": _LIST,
         "order": {"type": "array", "items": {"type": "integer"}},
         "bullets": _NUMBERED_TEXT,
         "roles": _NUMBERED_TEXT,
@@ -239,7 +249,7 @@ SCHEMA: dict[str, Any] = {
         "headlines": _NUMBERED_TEXT,
         "experience_plan": _EXPERIENCE_PLAN,
     },
-    "required": ["company", "requirements", "gaps", "order", "bullets", "roles", "summaries", "titles", "projects", "headlines", "experience_plan"],
+    "required": ["company", "requirements", "order", "bullets", "roles", "summaries", "titles", "projects", "headlines", "experience_plan"],
     "additionalProperties": False,
 }
 # The research method's answer: the job decoded and the experience matched, kept for changes.md, besides the bullets.
@@ -261,19 +271,10 @@ RESEARCH_SCHEMA: dict[str, Any] = {
         "nice_to_have": _LIST,
         "problems": _LIST,
         "domain_keywords": _LIST,
-        "skills": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {"skill": {"type": "string"}, "status": {"type": "string", "enum": ["PROVEN", "WEAK", "MISSING"]}},
-                "required": ["skill", "status"],
-                "additionalProperties": False,
-            },
-        },
         "headline": {"type": "integer"},
         "headline_why": {"type": "string"},
     },
-    "required": [*SCHEMA["required"], "must_have", "nice_to_have", "problems", "domain_keywords", "skills", "headline", "headline_why"],
+    "required": [*SCHEMA["required"], "must_have", "nice_to_have", "problems", "domain_keywords", "headline", "headline_why"],
     "additionalProperties": False,
 }
 # The product report also identifies the target team's system.
@@ -880,7 +881,7 @@ def check_skills(groups: list[SkillGroup], existing: list[str], experience: list
             if identity in seen:
                 continue
             if (
-                not item or any(char in item for char in ":*\r\n")
+                not _technical_terms([item]) or any(char in item for char in ":*\r\n")
                 or not _supports_skill(evidence, item)
                 or re.fullmatch(r"(?:customer|client|user)[ -]facing (?:products?|applications?|services?)", key)
                 or re.fullmatch(r"(?:communication|leadership|teamwork|problem[ -]solving|stakeholder management|on[ -]call)", key)
@@ -1229,7 +1230,7 @@ def _space_skill_rows(original: list[SkillLine], rendered: list[SkillLine]) -> N
 
 async def tailor_skills(
     client: AsyncOpenAI, model: str, document: Any, description: str, must_have: list[str], experience: list[str],
-    *, original_resume: str = "", original_experience: list[str] | None = None,
+    *, original_resume: str = "", original_experience: list[str] | None = None, inferred: list[str] | None = None,
 ) -> tuple[list[tuple[str, str]], str]:
     """Build role-specific categories and replace the original Skills rows in the Word document."""
     lines = skill_lines_of(document)
@@ -1256,7 +1257,7 @@ async def tailor_skills(
     if not evidence:
         return [], "Kept the Skills section because no work experience text or candidate-listed skills were available."
     required = "\n".join(must_have)
-    required_keys = {_skill_key(each.strip()) for each in must_have}
+    required_keys = {_skill_key(each.strip()) for each in [*must_have, *(inferred or [])]}
     posting_names = scan_experience_skills([description])
     posting_names.sort(key=lambda name: _skill_pattern(name).search(description).start())
     posting_keys = {_skill_key(item) for item in posting_names}
@@ -1277,7 +1278,7 @@ async def tailor_skills(
         notes.append(f"Ignored proposed items that were generic or lacked support in the base resume ({items}).")
     model_count = len(selected)
     proposed = [item for group in selected for item in group.items]
-    candidates = [*must_have, *posting_names, *proposed, *inventory, *existing, *scan_experience_skills([*experience, *earlier])]
+    candidates = [*must_have, *(inferred or []), *posting_names, *proposed, *inventory, *existing, *scan_experience_skills([*experience, *earlier])]
     verified, _ = check_skills([SkillGroup("", [name.strip() for name in candidates])], existing, evidence)
     if original_resume:
         verified, _ = check_skills(verified, existing, [original_resume])
@@ -1725,24 +1726,36 @@ def plain_text(document: Any) -> str:
 
 def tailor_role_stacks(
     role: ExperienceRole, original: str, posting: str, required: list[str], *, focus: list[str] | None = None, replacement: str = "",
-    inferred: tuple[str, ...] = (),
+    inferred: tuple[str, ...] = (), project_rows: list[Paragraph] | None = None,
 ) -> list[tuple[str, str]]:
-    """Reorder and trim the role's stack using its own documented tools and the target requirements."""
-    stack_rows = [row for row in role.paragraphs if STACK_LABEL.match(TYPED_BULLET.sub("", row.text).strip()) and _plain(row)]
+    """Include selected technologies in the relevant role or project stack, even if the prose omits a name."""
+    scope = project_rows if project_rows is not None else role.paragraphs
+    rows = [row for row in scope if row._p.getparent() is not None and row.text.strip()]
+    stack_rows = [row for row in rows if STACK_LABEL.match(TYPED_BULLET.sub("", row.text).strip()) and _plain(row)]
     if not stack_rows:
-        return []
-    work = "\n".join(row.text for row in role.paragraphs if row not in stack_rows and row._p.getparent() is not None)
+        if not rows or not inferred:
+            return []
+        anchor = rows[-1]
+        element = OxmlElement("w:p")
+        anchor._p.addnext(element)
+        line = Paragraph(element, anchor._parent)
+        line.add_run("Technology Stack:").bold = True
+        line.add_run(" " + ", ".join(inferred[:ROLE_STACK_LIMIT]))
+        scope.append(line)
+        return [("", line.text)]
+    work = "\n".join(row.text for row in rows if row not in stack_rows)
     job_names = [*scan_experience_skills([posting, *required]), *inferred]
     job_spelling = {_skill_key(skill): skill for skill in reversed(job_names)}
     required_keys = {_skill_key(skill) for skill in required}
     focus_order = {_skill_key(skill): index for index, skill in enumerate(focus or [])}
     work_skills = {_skill_key(skill) for skill in scan_experience_skills([work])}
     inferred_keys = {_skill_key(skill) for skill in inferred}
-    additions = [skill for skill in job_names if (_skill_key(skill) in inferred_keys or _supports_skill(original, skill)) and _supports_skill(work, skill)]
+    additions = [skill for skill in job_names if _skill_key(skill) in inferred_keys or (_supports_skill(original, skill) and _supports_skill(work, skill))]
 
-    def rank(entry: tuple[str, str]) -> tuple[bool, bool, bool, bool]:
+    def rank(entry: tuple[str, str]) -> tuple[bool, bool, bool, bool, bool]:
         key, item = entry
         return (
+            key not in inferred_keys,
             key not in focus_order,
             key not in required_keys,
             key not in job_spelling and not _mentions_skill(posting, item),
@@ -1754,7 +1767,7 @@ def tailor_role_stacks(
         line = _skill_line(paragraph)
         before = line.bullet.text
         label = unmark(line.lead).rstrip(" :")
-        if not line.items or not label:
+        if not label or (not line.items and not inferred):
             continue
         skills: dict[str, str] = {}
         candidates = line.items if not replacement else [name for name in line.items if _supports_skill(replacement, name)]
@@ -1848,6 +1861,8 @@ def why_not(
 ) -> str:
     """Why a rewrite cannot be used, or empty when it can. Both may carry **bold** marks. `longer` is how much longer than the
     original it may be, when not the bullets' own limit."""
+    if ELIGIBILITY_CLAIM.search(after) and not ELIGIBILITY_CLAIM.search(before):
+        return "the rewrite added a nontechnical eligibility claim"
     if "**" in before and "**" not in after and not new_project:
         return "the rewrite dropped the bold words"
     original = unmark(resume_text if new_project else before)
@@ -2014,11 +2029,11 @@ async def rewrite(
         if stepped and isinstance(headline, int) and headline > 0:
             # The headline project leads its job.
             order = [headline, *(number for number in order if number != headline)]
-        requirements = [str(each).strip() for each in answer.get("requirements", []) if str(each).strip()]
+        requirements = _technical_terms(answer.get("requirements"))
         report = {key: answer[key] for key in schema["properties"] if key not in SCHEMA["properties"] and key in answer}
-        gaps = answer.get("gaps")
-        if isinstance(gaps, list):
-            report["gaps"] = [gap.strip() for gap in gaps if isinstance(gap, str) and gap.strip()]
+        for key in ("must_have", "nice_to_have"):
+            if key in report:
+                report[key] = _technical_terms(report[key])
         plans = []
         role_plan = answer.get("experience_plan")
         for row in role_plan if isinstance(role_plan, list) else []:
@@ -2087,7 +2102,6 @@ def _project_inferences(project: SelectedProject, posting: str, research: dict[s
         if row["employer"].casefold() == project.role.employer.casefold() and row["project"].casefold() == public_project
         and _excludes_skill(row["quote"], row["technology"])
     }
-    normalized = " ".join(evidence.casefold().split())
     title = project.role.title
     metadata = title.metadata.text if title.metadata is not None else title.paragraph.text[title.end:]
     dates = ROLE_DATES.search(metadata)
@@ -2096,10 +2110,9 @@ def _project_inferences(project: SelectedProject, posting: str, research: dict[s
     selected: dict[str, RelatedSkill] = {}
     for item in project.plan.inferred_tools:
         name = item.name
-        basis = " ".join(item.basis.casefold().split()).strip('"“”')
         key = _skill_key(name)
-        if (not name or len(name) > 60 or re.search(r"[\r\n:;,]", name) or not item.reason or not basis
-                or basis not in normalized or not _supports_skill(posting, name) or _supports_skill(evidence, name)
+        if (not _technical_terms([name]) or len(name) > 60 or re.search(r"[\r\n:;,]", name) or not item.reason or not item.basis
+                or not _supports_skill(posting, name) or _supports_skill(evidence, name)
                 or key in excluded or _excludes_skill(evidence, name) or (ended is not None and item.available_from > ended)):
             continue
         selected.setdefault(key, item)
@@ -2165,6 +2178,27 @@ def _insert_project_heading(role: ExperienceRole, heading: str) -> bool:
             line.add_run(heading).italic = True
             return True
     return False
+
+
+def _coverage_repairs(projects: list[SelectedProject], bullets: list[Bullet], final: list[str]) -> dict[int, list[RelatedSkill]]:
+    """Ask the existing repair pass to turn omitted project tools into concrete actions."""
+    tasks: dict[int, list[RelatedSkill]] = {}
+    for project in projects:
+        if not project.inferred:
+            continue
+        scope = {paragraph._p for paragraph in project.paragraphs}
+        slots = [at for at, bullet in enumerate(bullets) if bullet.paragraph._p in scope]
+        if not slots:
+            continue
+        written = "\n".join(final[at] for at in slots)
+        words = {at: set(re.findall(r"\w+", final[at].casefold())) for at in slots}
+        for tool in project.inferred:
+            if _supports_skill(written, tool.name):
+                continue
+            cues = set(re.findall(r"\w+", tool.basis.casefold()))
+            target = min(slots, key=lambda at: (len(tasks.get(at + 1, ())), -len(words[at] & cues)))
+            tasks.setdefault(target + 1, []).append(tool)
+    return tasks
 
 
 def _groups(document: Any, bullets: list[Bullet]) -> list[list[int]]:
@@ -2322,7 +2356,12 @@ async def tailor(
                 problems.append((at + 1, bullet.marked, after, why))
                 continue
             final[at] = after
-        # Give repairs the same project-scoped allowances as the original rewrite.
+        coverage = _coverage_repairs(planned, bullets, final)
+        coverage_only = set(coverage) - {number for number, *_ in problems}
+        for number in sorted(coverage_only):
+            bullet = bullets[number - 1]
+            problems.append((number, bullet.marked, final[number - 1], "The draft skipped part of the selected technical stack."))
+        # Correct invalid text and fill technical omissions in one repair request.
         repair_problems = []
         for number, before, attempt, why in problems:
             if number in section_problems:
@@ -2330,6 +2369,9 @@ async def tailor(
             else:
                 tools = paragraph_tools.get(bullets[number - 1].paragraph._p, ())
             context = f" Accepted inferred tools for this project: {', '.join(tools)}." if tools else ""
+            if number in coverage:
+                choices = "; ".join(f"{tool.name} ({tool.reason})" for tool in coverage[number])
+                context += f" Describe a concrete action using the missing project tools where plausible: {choices}."
             repair_problems.append((number, before, attempt, why + context))
         fixed = await repair(client, model, description, repair_problems) if repair_problems else {}
         for number, original, _, first_why in problems:
@@ -2348,6 +2390,11 @@ async def tailor(
             evidence = role_evidence.get(paragraph, work_evidence)
             why = why_not(original, after, evidence, description, new_project=paragraph in replaced,
                           inferred=paragraph_tools.get(paragraph, ())) if after else first_why
+            if number in coverage_only and (
+                why or not any(_supports_skill(after, tool.name) for tool in coverage[number])
+                or any(_supports_skill(final[at], name) and not _supports_skill(after, name) for name in paragraph_tools.get(paragraph, ()))
+            ):
+                continue
             if after and after != original and not why:
                 final[at] = after
             else:
@@ -2374,15 +2421,15 @@ async def tailor(
                 evidence += "\n" + project.additional.facts
                 if len(project_blocks[number - 1]) <= 1:
                     replacement = project.additional.facts
-            used = []
-            if project:
+            selected_tools = tuple(term.name for term in project.inferred) if project else ()
+            role_stacks.extend(tailor_role_stacks(role, evidence, description, must_have,
+                                                focus=project.plan.skills if project else None, replacement=replacement,
+                                                inferred=selected_tools, project_rows=project.paragraphs if project and selected_tools else None))
+            if project and selected_tools:
                 rewritten = "\n".join(p.text for p in project.paragraphs if p._p.getparent() is not None)
                 used = [term for term in project.inferred if _supports_skill(rewritten, term.name)]
                 inference_report.extend((role.employer, term) for term in used)
                 inferred_in_resume.extend(term.name for term in used)
-            role_stacks.extend(tailor_role_stacks(role, evidence, description, must_have,
-                                                focus=project.plan.skills if project else None, replacement=replacement,
-                                                inferred=tuple(term.name for term in used)))
         report["inferred_tools"] = inference_report
         report["experience_plan"] = [
             {
@@ -2395,7 +2442,10 @@ async def tailor(
         must_have = [str(each) for each in report.get("must_have") or requirements]
         experience = work_experience_of(document, bullets)
         skills_changed, skills_review = await tailor_skills(client, model, document, description, must_have, experience,
-                                                           original_resume="\n".join([resume_facts, *inferred_in_resume]), original_experience=original_experience)
+                                                           original_resume="\n".join([resume_facts, *inferred_in_resume]),
+                                                           original_experience=original_experience, inferred=inferred_in_resume)
+        coverage_text = "\n".join([*experience, *(line.bullet.text for line in skill_lines_of(document))])
+        report["gaps"] = [skill for skill in _technical_terms(must_have) if not _supports_skill(coverage_text, skill)]
         report["experience_notes"] = deep() and source.with_suffix(EXPERIENCE_NOTES_SUFFIX).is_file()
     docx = folder / source.name
     document.save(str(docx))
@@ -2443,10 +2493,6 @@ def write_changes(path: Path, job_title: str, company: str, url: str, described:
         lines.append("")
     if result.report.get("product"):
         lines += ["## Target team's work", "", result.report["product"], ""]
-    if result.report.get("skills"):
-        lines += ["## Step 3: the base resume against the must-haves", ""]
-        lines += [f"- {each['status']}: {each['skill']}" for each in result.report["skills"]]
-        lines.append("")
     if result.report.get("headline") and result.report.get("headline_why"):
         lines += [f"**Selected project** (original bullet {result.report['headline']}). {result.report['headline_why']}", ""]
     if result.report.get("experience_plan"):
@@ -2461,7 +2507,7 @@ def write_changes(path: Path, job_title: str, company: str, url: str, described:
             lines.append(f"- **{employer} — {tool.name}**. {tool.reason} Basis: {tool.basis}")
         lines.append("")
     if result.report.get("gaps"):
-        lines += ["## Remaining gaps", ""]
+        lines += ["## Remaining technical gaps", ""]
         lines += [f"- {gap}" for gap in result.report["gaps"]]
         lines.append("")
     if result.requirements:

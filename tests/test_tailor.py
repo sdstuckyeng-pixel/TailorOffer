@@ -732,6 +732,61 @@ def test_plausible_project_tools_can_be_added_despite_public_silence(tmp_path: P
     assert "This project did not use HDFS." in changes
 
 
+def test_draft_materializes_planned_tools_and_reports_only_final_technical_gaps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = tmp_path / "resume.docx"
+    document = Document()
+    document.add_heading("Experience", level=1)
+    document.add_paragraph("Example Platform | Data Engineer\tRemote | May 2020 - Present")
+    document.add_paragraph().add_run("Event Processing").italic = True
+    document.add_paragraph("Built distributed Kafka batch pipelines to process telemetry and aggregate daily records.", style="List Bullet")
+    document.add_paragraph("Wrote release checks for batch processing and tested the reporting pipeline before rollout.", style="List Bullet")
+    document.add_heading("Education", level=1)
+    document.add_paragraph("Education history")
+    document.add_heading("Skills", level=1)
+    document.add_paragraph("Data: Kafka, SQL")
+    document.save(source)
+
+    required = ["Hadoop", "MapReduce", "HBase", "TS Clearance", "U.S. citizenship", "Twelve years of software engineering experience"]
+    confirmed_batch = "Built Hadoop batch jobs to aggregate telemetry from Kafka for daily reporting."
+
+    async def fake_structured(_client, _model, system, user, name, schema, _tokens):
+        if name == "tailored_skills":
+            assert "Hadoop" in user and "Technology Stack: Hadoop, MapReduce" in user and "TS Clearance" not in user.split("ITS MUST-HAVE SKILLS:")[1]
+            return {"groups": [], "inventory": [], "related": []}
+        if name == "fixed_bullets":
+            assert "Describe a concrete action using the missing project tools" in user
+            return {"bullets": [{"id": 1, "text": confirmed_batch}]}
+        assert name == "tailored_bullets" and "Focus on the technical stack" in system and "gaps" not in schema["required"]
+        return {
+            "requirements": required, "must_have": required, "gaps": ["Hadoop is absent from the original resume."],
+            "experience_plan": [{"role_id": 1, "project_id": 1, "focus": "Telemetry analytics", "heading": "Event Processing",
+                                 "skills": required, "use_additional": False,
+                                 "inferred_tools": [
+                                     {"name": tool, "basis": "Distributed processing of daily telemetry", "reason": "Supports batch aggregation."}
+                                     for tool in ["Hadoop", "MapReduce", "TS Clearance"]
+                                 ]}],
+            "bullets": [{"id": 2, "text": "Held a TS Clearance while testing batch releases and reviewing reporting results."}],
+        }
+
+    monkeypatch.setenv("AIHAWK_TAILOR", "product")
+    monkeypatch.setattr(tailor_module, "structured", fake_structured)
+    monkeypatch.setattr(tailor_module, "to_pdf", fake_pdf)
+    posting = "Batch analytics with Hadoop, MapReduce and HBase. TS Clearance and U.S. citizenship required. Twelve years of software engineering experience."
+    result = asyncio.run(tailor_module.tailor(None, "model", source, posting, "Engineer", "Target", tmp_path / "out"))
+    resume, skills = result.text.split("\nSkills\n")
+    assert confirmed_batch in resume
+    assert "Technology Stack: Hadoop, MapReduce" in resume
+    assert all(tool in skills for tool in ("Hadoop", "MapReduce"))
+    assert not any(term in result.text for term in required[3:])
+    assert result.report["gaps"] == ["HBase"]
+    assert [tool.name for _, tool in result.report["inferred_tools"]] == ["Hadoop", "MapReduce"]
+    report = tmp_path / "changes.md"
+    tailor_module.write_changes(report, "Engineer", "Target", "https://example.invalid/job", True, result)
+    changes = report.read_text(encoding="utf-8-sig")
+    assert "## Remaining technical gaps\n\n- HBase" in changes and "Hadoop is absent from the original resume" not in changes
+    assert not any(term in changes for term in required[3:])
+
+
 @pytest.mark.parametrize("complete", [True, False])
 def test_rebuilds_complementary_roles_and_replaces_a_project_from_candidate_notes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, complete: bool,
@@ -763,7 +818,7 @@ def test_rebuilds_complementary_roles_and_replaces_a_project_from_candidate_note
             return {"groups": [], "inventory": [], "related": []}
         assert name == "tailored_bullets"
         assert "experience_plan" in schema["required"] and "assign each group" in system
-        assert "gaps" in schema["required"] and "Finish the draft from the material provided" in system
+        assert "Finish the draft from the material provided" in system
         assert 'Use "problems" only for the employer\'s engineering problems' in system
         assert "review_project" not in schema["properties"]["experience_plan"]["items"]["properties"]
         assert "[T2]\nTitle: Principal Platform Engineer\nProject: Cluster Release Automation" in user
@@ -771,7 +826,6 @@ def test_rebuilds_complementary_roles_and_replaces_a_project_from_candidate_note
             "requirements": ["Terraform", "Kubernetes", "Docker", "REST APIs", "OAuth"],
             "must_have": ["Terraform", "OAuth", "GraphQL"],
             "problems": ["Automate releases and secure partner API access."],
-            "gaps": ["GraphQL experience is absent."],
             "projects": [{"id": 1, "text": "Cluster Release Automation"}],
             "experience_plan": [
                 {"role_id": 1, "project_id": 0, "focus": "Partner API authorization", "heading": "Partner API Authorization",
@@ -812,7 +866,7 @@ def test_rebuilds_complementary_roles_and_replaces_a_project_from_candidate_note
     assert "Example Payments** Partner API authorization (REST APIs, OAuth)" in changes
     assert ("Example Infrastructure** Cluster release automation (Terraform, Kubernetes, Docker)" in changes) == complete
     assert "**Problems this role solves:** Automate releases and secure partner API access." in changes
-    assert "## Remaining gaps\n\n- GraphQL experience is absent." in changes
+    assert "- GraphQL\n" in changes.split("## Remaining technical gaps\n", 1)[1]
     assert "confirm" not in changes.casefold()
 
 
