@@ -739,52 +739,79 @@ def test_draft_materializes_planned_tools_and_reports_only_final_technical_gaps(
     document.add_paragraph("Example Platform | Data Engineer\tRemote | May 2020 - Present")
     document.add_paragraph().add_run("Event Processing").italic = True
     document.add_paragraph("Built distributed Kafka batch pipelines to process telemetry and aggregate daily records.", style="List Bullet")
-    document.add_paragraph("Wrote release checks for batch processing and tested the reporting pipeline before rollout.", style="List Bullet")
+    document.add_paragraph("Tested Kafka broker failover and checked cluster coordination logs before rollout.", style="List Bullet")
     document.add_heading("Education", level=1)
     document.add_paragraph("Education history")
     document.add_heading("Skills", level=1)
     document.add_paragraph("Data: Kafka, SQL")
     document.save(source)
 
-    required = ["Hadoop", "MapReduce", "HBase", "TS Clearance", "U.S. citizenship", "Twelve years of software engineering experience"]
-    confirmed_batch = "Built Hadoop batch jobs to aggregate telemetry from Kafka for daily reporting."
+    required = ["Hadoop", "MapReduce", "HDFS", "ZooKeeper", "YARN", "HBase", "TS Clearance", "U.S. citizenship", "Twelve years of software engineering experience"]
+    hdfs = "Hadoop Distributed File System (HDFS)"
+    confirmed_batch = "Scheduled Hadoop MapReduce jobs with YARN to aggregate HDFS batches for daily telemetry reports."
+    confirmed_coordination = "Tested Kafka broker failover and reviewed ZooKeeper logs to check cluster coordination before rollout."
+    draft_batch = "Built Hadoop batch jobs to aggregate telemetry from Kafka for daily reporting."
+    repair_requests = []
+    supplemental_requests = []
 
     async def fake_structured(_client, _model, system, user, name, schema, _tokens):
         if name == "tailored_skills":
-            assert "Hadoop" in user and "Technology Stack: Hadoop, MapReduce" in user and "TS Clearance" not in user.split("ITS MUST-HAVE SKILLS:")[1]
+            assert confirmed_batch in user and confirmed_coordination in user
+            assert f"Technology Stack: ZooKeeper, Hadoop, MapReduce, {hdfs}, YARN, HBase" in user
+            assert "TS Clearance" not in user.split("ITS MUST-HAVE SKILLS:")[1]
             return {"groups": [], "inventory": [], "related": []}
         if name == "fixed_bullets":
             assert "Describe a concrete action using the missing project tools" in user
-            return {"bullets": [{"id": 1, "text": confirmed_batch}]}
-        assert name == "tailored_bullets" and "Focus on the technical stack" in system and "gaps" not in schema["required"]
+            assert "Project basis: Kafka broker failover and cluster coordination logs" in user
+            repair_requests.append(user)
+            return {"bullets": [{"id": 1, "text": draft_batch}, {"id": 2, "text": "Technology Stack: Kafka, ZooKeeper."}]}
+        if name == "additional_work_bullets":
+            assert draft_batch in user and "[B1] ZooKeeper" in user and "[B2] MapReduce" in user and "[B4] YARN" in user
+            supplemental_requests.append(user)
+            return {"bullets": [
+                {"id": 1, "text": confirmed_coordination},
+                {"id": 2, "text": confirmed_batch},
+                {"id": 5, "text": "Built HBase lookup tables that saved 500 hours across daily telemetry reporting."},
+            ]}
+        assert name == "tailored_bullets" and "what the candidate did with it" in system and "gaps" not in schema["required"]
         return {
             "requirements": required, "must_have": required, "gaps": ["Hadoop is absent from the original resume."],
             "experience_plan": [{"role_id": 1, "project_id": 1, "focus": "Telemetry analytics", "heading": "Event Processing",
                                  "skills": required, "use_additional": False,
                                  "inferred_tools": [
-                                     {"name": tool, "basis": "Distributed processing of daily telemetry", "reason": "Supports batch aggregation."}
-                                     for tool in ["Hadoop", "MapReduce", "TS Clearance"]
+                                     {"name": "ZooKeeper", "basis": "Kafka broker failover and cluster coordination logs",
+                                      "reason": "Inspect coordination logs when testing broker failover."},
+                                     *[{"name": tool, "basis": "Built distributed Kafka batch pipelines to process telemetry and aggregate daily records",
+                                        "reason": "Supports batch aggregation."} for tool in ["Hadoop", "MapReduce", hdfs, "YARN", "HBase", "TS Clearance"]],
                                  ]}],
-            "bullets": [{"id": 2, "text": "Held a TS Clearance while testing batch releases and reviewing reporting results."}],
+            "bullets": [{"id": 1, "text": draft_batch}, {"id": 2, "text": "Held a TS Clearance while testing Kafka broker failover."}],
         }
 
     monkeypatch.setenv("AIHAWK_TAILOR", "product")
     monkeypatch.setattr(tailor_module, "structured", fake_structured)
     monkeypatch.setattr(tailor_module, "to_pdf", fake_pdf)
-    posting = "Batch analytics with Hadoop, MapReduce and HBase. TS Clearance and U.S. citizenship required. Twelve years of software engineering experience."
+    posting = ("Batch analytics with Hadoop, MapReduce, HDFS, ZooKeeper, YARN and HBase. "
+               "TS Clearance and U.S. citizenship required. Twelve years of software engineering experience.")
     result = asyncio.run(tailor_module.tailor(None, "model", source, posting, "Engineer", "Target", tmp_path / "out"))
     resume, skills = result.text.split("\nSkills\n")
-    assert confirmed_batch in resume
-    assert "Technology Stack: Hadoop, MapReduce" in resume
-    assert all(tool in skills for tool in ("Hadoop", "MapReduce"))
-    assert not any(term in result.text for term in required[3:])
-    assert result.report["gaps"] == ["HBase"]
-    assert [tool.name for _, tool in result.report["inferred_tools"]] == ["Hadoop", "MapReduce"]
+    expected = ["ZooKeeper", "Hadoop", "MapReduce", hdfs, "YARN"]
+    assert len(repair_requests) == len(supplemental_requests) == 1
+    prose, stack_and_education = resume.split("\nTechnology Stack:")
+    assert all(text in prose for text in (draft_batch, confirmed_batch, confirmed_coordination))
+    assert all(tool in stack_and_education.splitlines()[0] for tool in [*expected, "HBase"])
+    assert "HBase" not in prose and "500" not in result.text
+    assert all(tool in skills for tool in required[:5])
+    assert not any(term in result.text for term in required[6:])
+    saved_bullets = [p.text for p in Document(result.docx).paragraphs if p.style.name == "List Bullet"]
+    assert saved_bullets[-2:] == [confirmed_coordination, confirmed_batch]
+    assert result.report["gaps"] == []
+    assert [tool.name for _, tool in result.report["inferred_tools"]] == expected
     report = tmp_path / "changes.md"
     tailor_module.write_changes(report, "Engineer", "Target", "https://example.invalid/job", True, result)
     changes = report.read_text(encoding="utf-8-sig")
-    assert "## Remaining technical gaps\n\n- HBase" in changes and "Hadoop is absent from the original resume" not in changes
-    assert not any(term in changes for term in required[3:])
+    assert f"Added: {confirmed_coordination}" in changes and "Hadoop is absent from the original resume" not in changes
+    assert "Example Platform — HBase" not in changes
+    assert not any(term in changes for term in required[6:])
 
 
 @pytest.mark.parametrize("complete", [True, False])
