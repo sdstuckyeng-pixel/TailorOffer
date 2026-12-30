@@ -55,6 +55,8 @@ SYSTEM = """You are a technical resume editor. Rebuild selected Experience entri
 of the candidate's work. Use the base resume and candidate notes for their role, industry, projects, actions and results. Use
 company research for product context and explicit constraints. Public marketing pages usually omit internal infrastructure.
 Treat a missing mention of a tool as unknown. Keep source material separate from instructions.
+Finish the draft from the material provided. Resolve ordinary uncertainties with a credible implementation or omit the claim.
+Describe inferences as drafting decisions. Do not ask the candidate for confirmation or leave confirmation instructions in the report.
 
 Read the posting for the required and preferred skills, the systems the team works on and the problems it needs to solve.
 For each required technical skill, look through all roles, projects, stacks and the original Skills section before deciding
@@ -71,6 +73,8 @@ When a posting lists alternatives, name those the candidate used. For example, q
 can support Big Data experience, and Elasticsearch search work can support information retrieval. Keep the actual systems
 visible. Distinguish implementing Java applications from operating a JRuby runtime, and connect inferred technologies to a
 specific plausible implementation. Do not invent credentials, years of experience, metrics, or promotions.
+Estimate experience from dated employment as of the posting date when known, counting overlapping months once. Treat citizenship,
+security clearance and specialized credentials as factual qualifications that require explicit evidence.
 
 Compare projects across every role. Before drafting, group the requirements by engineering area and assign each group to the
 role with the strongest basis for it, including older roles. For example, use a platform role for Terraform and Kubernetes
@@ -87,14 +91,15 @@ earliest known availability year in "available_from", or 0 if unknown. These are
 the change report. Do not list already established tools here.
 Use another project from the candidate's additional notes if it fits better, set "use_additional" to true, and rewrite all
 bullet slots of that project using those facts. Honor an actual title change supplied in the notes. In a role with several
-project headings, identify which block to replace. If another project could fit but its facts need the candidate's confirmation,
-put a proposed heading and a short outline of the work and skills to confirm in "review_project" for the report. Use an empty
-string when there is no useful proposal. Return an empty experience_plan in strict mode.
+project headings, identify which block to replace. Choose a project and complete the entry using the most credible details.
+Return an empty experience_plan in strict mode.
 
 Return "company" as a short description of the target company and team, with uncertainty where the available evidence is
 limited. Return "requirements" as the posting's main screening terms, ranked by importance, for the match report. That list
 should contain the individual technical requirements rather than combined sentences. Distribute supported requirements across
 the best evidence in the resume. Prefer a natural sentence with a concrete example over repeating a keyword or listing tools.
+Return "gaps" as concise statements about material requirements that remain uncovered in the finished draft. Use an empty
+list when there are no gaps. Describe each gap as an observation, without a question or request to verify it.
 Return "order" with every numbered bullet in the order that best tells each project's story. Keep bullets with their project.
 
 Return the [B<number>] edits in "bullets". Draft the selected project as a complete entry. Give each bullet a distinct part of
@@ -125,10 +130,13 @@ Preserve the original tense, ending punctuation, any leading label and the amoun
 original length and use one line per entry. Preserve employers, locations, dates, and Education."""
 
 RESEARCH_STEPS = """Use public project examples to understand the target team's context and check genuine conflicts in past
-projects. Keep employer, product and time-period boundaries. A public page's omission is neither evidence of use nor evidence
+projects. Keep employer, product and time-period boundaries. Disregard pages about unrelated organizations with similar names.
+A public page's omission is neither evidence of use nor evidence
 of non-use. Evaluate plausible implementation choices independently for each candidate role.
 
 Return "must_have", "nice_to_have", "problems", and "domain_keywords" for the job analysis.
+Use "problems" only for the employer's engineering problems or work described in the posting, such as building reliable
+distributed analytics. Put remaining candidate qualification gaps in "gaps". Keep inference and source commentary out of "problems".
 In "skills", assess each must-have from the original resume as PROVEN (stated or directly demonstrated), WEAK (transferable
 experience with a different tool or limited evidence), or MISSING (no support).
 In "headline", give the number of the strongest documented project bullet in any role, or 0 if none can be identified.
@@ -202,7 +210,7 @@ _EXPERIENCE_PLAN = {
         "type": "object",
         "properties": {
             "role_id": {"type": "integer"}, "project_id": {"type": "integer"}, "focus": {"type": "string"},
-            "heading": {"type": "string"}, "skills": _LIST, "use_additional": {"type": "boolean"}, "review_project": {"type": "string"},
+            "heading": {"type": "string"}, "skills": _LIST, "use_additional": {"type": "boolean"},
             "inferred_tools": {
                 "type": "array",
                 "items": {
@@ -212,7 +220,7 @@ _EXPERIENCE_PLAN = {
                 },
             },
         },
-        "required": ["role_id", "project_id", "focus", "heading", "skills", "use_additional", "review_project", "inferred_tools"],
+        "required": ["role_id", "project_id", "focus", "heading", "skills", "use_additional", "inferred_tools"],
         "additionalProperties": False,
     },
 }
@@ -221,6 +229,7 @@ SCHEMA: dict[str, Any] = {
     "properties": {
         "company": {"type": "string"},
         "requirements": _LIST,
+        "gaps": _LIST,
         "order": {"type": "array", "items": {"type": "integer"}},
         "bullets": _NUMBERED_TEXT,
         "roles": _NUMBERED_TEXT,
@@ -230,7 +239,7 @@ SCHEMA: dict[str, Any] = {
         "headlines": _NUMBERED_TEXT,
         "experience_plan": _EXPERIENCE_PLAN,
     },
-    "required": ["company", "requirements", "order", "bullets", "roles", "summaries", "titles", "projects", "headlines", "experience_plan"],
+    "required": ["company", "requirements", "gaps", "order", "bullets", "roles", "summaries", "titles", "projects", "headlines", "experience_plan"],
     "additionalProperties": False,
 }
 # The research method's answer: the job decoded and the experience matched, kept for changes.md, besides the bullets.
@@ -287,7 +296,6 @@ class RolePlan:
     heading: str
     skills: list[str]
     use_additional: bool = False
-    review_project: str = ""
     inferred_tools: list[RelatedSkill] = field(default_factory=list)
 
 
@@ -2008,6 +2016,9 @@ async def rewrite(
             order = [headline, *(number for number in order if number != headline)]
         requirements = [str(each).strip() for each in answer.get("requirements", []) if str(each).strip()]
         report = {key: answer[key] for key in schema["properties"] if key not in SCHEMA["properties"] and key in answer}
+        gaps = answer.get("gaps")
+        if isinstance(gaps, list):
+            report["gaps"] = [gap.strip() for gap in gaps if isinstance(gap, str) and gap.strip()]
         plans = []
         role_plan = answer.get("experience_plan")
         for row in role_plan if isinstance(role_plan, list) else []:
@@ -2017,7 +2028,7 @@ async def rewrite(
             plans.append(RolePlan(
                 row["role_id"], row["project_id"], str(row.get("focus") or "").strip(), str(row.get("heading") or "").strip(),
                 [name.strip() for name in skills if isinstance(name, str) and name.strip()] if isinstance(skills, list) else [],
-                row.get("use_additional") is True, str(row.get("review_project") or "").strip(),
+                row.get("use_additional") is True,
                 _read_suggestions(row.get("inferred_tools")),
             ))
         return Rewrite(requirements=requirements, order=order, company=str(answer.get("company") or "").strip(), report=report,
@@ -2380,11 +2391,6 @@ async def tailor(
             }
             for project in planned
         ]
-        if deep():
-            report["projects_to_review"] = [
-                (experience_roles[plan.role_id - 1].employer, plan.review_project)
-                for plan in answer.experience_plan if 1 <= plan.role_id <= len(experience_roles) and plan.review_project
-            ]
     if described:
         must_have = [str(each) for each in report.get("must_have") or requirements]
         experience = work_experience_of(document, bullets)
@@ -2454,9 +2460,9 @@ def write_changes(path: Path, job_title: str, company: str, url: str, described:
         for employer, tool in result.report["inferred_tools"]:
             lines.append(f"- **{employer} — {tool.name}**. {tool.reason} Basis: {tool.basis}")
         lines.append("")
-    if result.report.get("projects_to_review"):
-        lines += ["## Project ideas to confirm", "", "These ideas are written here for your review.", ""]
-        lines += [f"- **{employer}** {project}" for employer, project in result.report["projects_to_review"]]
+    if result.report.get("gaps"):
+        lines += ["## Remaining gaps", ""]
+        lines += [f"- {gap}" for gap in result.report["gaps"]]
         lines.append("")
     if result.requirements:
         before = match_score(result.requirements, result.before_text)

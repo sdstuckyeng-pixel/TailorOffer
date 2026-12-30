@@ -698,7 +698,7 @@ def test_plausible_project_tools_can_be_added_despite_public_silence(tmp_path: P
         return {
             "requirements": required, "must_have": required,
             "experience_plan": [{"role_id": 1, "project_id": 1, "focus": "Batch telemetry processing", "heading": "Telemetry Processing",
-                                 "skills": required, "use_additional": False, "review_project": "",
+                                 "skills": required, "use_additional": False,
                                  "inferred_tools": [
                                      {"name": tool, "basis": "Built distributed batch pipelines on Apache Kafka",
                                       "reason": "Could support an offline analytics stage for ingested telemetry.",
@@ -763,15 +763,21 @@ def test_rebuilds_complementary_roles_and_replaces_a_project_from_candidate_note
             return {"groups": [], "inventory": [], "related": []}
         assert name == "tailored_bullets"
         assert "experience_plan" in schema["required"] and "assign each group" in system
+        assert "gaps" in schema["required"] and "Finish the draft from the material provided" in system
+        assert 'Use "problems" only for the employer\'s engineering problems' in system
+        assert "review_project" not in schema["properties"]["experience_plan"]["items"]["properties"]
         assert "[T2]\nTitle: Principal Platform Engineer\nProject: Cluster Release Automation" in user
         reply = {
             "requirements": ["Terraform", "Kubernetes", "Docker", "REST APIs", "OAuth"],
+            "must_have": ["Terraform", "OAuth", "GraphQL"],
+            "problems": ["Automate releases and secure partner API access."],
+            "gaps": ["GraphQL experience is absent."],
             "projects": [{"id": 1, "text": "Cluster Release Automation"}],
             "experience_plan": [
                 {"role_id": 1, "project_id": 0, "focus": "Partner API authorization", "heading": "Partner API Authorization",
-                 "skills": ["REST APIs", "OAuth"], "use_additional": False, "review_project": "GraphQL partner integration to confirm"},
+                 "skills": ["REST APIs", "OAuth"], "use_additional": False},
                 {"role_id": 2, "project_id": 1, "focus": "Cluster release automation", "heading": "Cluster Release Automation",
-                 "skills": ["Terraform", "Kubernetes", "Docker"], "use_additional": True, "review_project": ""},
+                 "skills": ["Terraform", "Kubernetes", "Docker"], "use_additional": True},
             ],
             "bullets": [
                 {"id": 1, "text": "Built REST APIs for partner accounts and enforced OAuth authorization on application requests."},
@@ -787,7 +793,7 @@ def test_rebuilds_complementary_roles_and_replaces_a_project_from_candidate_note
     monkeypatch.setenv("AIHAWK_TAILOR", "product")
     monkeypatch.setattr(tailor_module, "structured", fake_structured)
     monkeypatch.setattr(tailor_module, "to_pdf", fake_pdf)
-    posting = "Use Terraform, Kubernetes, Docker, REST APIs, and OAuth for environment rollout and partner authorization."
+    posting = "Use Terraform, Kubernetes, Docker, REST APIs, OAuth, and GraphQL for environment rollout and partner authorization."
     result = asyncio.run(tailor_module.tailor(None, "model", source, posting, "Engineer", "Target", tmp_path / "out"))
     backend, infrastructure = result.text.split("\nExample Infrastructure |")
     assert "Partner API Authorization" in backend and "OAuth token refresh" in backend and "Terraform" not in backend
@@ -802,10 +808,12 @@ def test_rebuilds_complementary_roles_and_replaces_a_project_from_candidate_note
     assert "GraphQL" not in result.text
     report = tmp_path / "changes.md"
     tailor_module.write_changes(report, "Engineer", "Target", "https://example.invalid/job", True, result)
-    review = report.read_text(encoding="utf-8-sig")
-    assert "Example Payments** Partner API authorization (REST APIs, OAuth)" in review
-    assert ("Example Infrastructure** Cluster release automation (Terraform, Kubernetes, Docker)" in review) == complete
-    assert "GraphQL partner integration to confirm" in review
+    changes = report.read_text(encoding="utf-8-sig")
+    assert "Example Payments** Partner API authorization (REST APIs, OAuth)" in changes
+    assert ("Example Infrastructure** Cluster release automation (Terraform, Kubernetes, Docker)" in changes) == complete
+    assert "**Problems this role solves:** Automate releases and secure partner API access." in changes
+    assert "## Remaining gaps\n\n- GraphQL experience is absent." in changes
+    assert "confirm" not in changes.casefold()
 
 
 def test_older_project_leads_its_role_and_tech_stays_with_its_employer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
