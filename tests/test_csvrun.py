@@ -209,7 +209,7 @@ def test_research_and_tailoring_model_overrides_are_read_from_settings(tmp_path:
     assert config.tailor_model == "custom/tailor"
 
 
-def test_research_and_tailoring_default_to_deepseek_with_custom_forms_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_tailoring_defaults_to_deepseek_1017_with_separate_research_and_forms_models(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from aihawk.config import load_config
 
     (tmp_path / "aihawk.yaml").write_text("model: custom/forms\n", encoding="utf-8")
@@ -226,7 +226,7 @@ def test_research_and_tailoring_default_to_deepseek_with_custom_forms_model(tmp_
         return researched
 
     async def tailor(_client, model, *_args):
-        assert model == "deepseek/deepseek-v4.1-flash"
+        assert model == "deepseek/deepseek-v4.1-flash-1017"
         assert _args[-1] is researched
         return tailored
 

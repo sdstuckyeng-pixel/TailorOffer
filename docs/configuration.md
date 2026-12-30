@@ -45,7 +45,7 @@ What the forms are told about you beyond the CV (email, phone, location, links, 
 | `quick_model` | `google/gemini-3.5-flash` | Writes the search plan from your CV, and the other short calls of a search. |
 | `decision_model` | `typesafe/jev-1.14` | Jev, which answers for each posting whether it is in line with you; how sure it is makes the score, from 1 to 5. |
 | `research_model` | `deepseek/deepseek-v4.1-flash` | Summarizes public sources about the target company and the employers and projects in the base resume. |
-| `tailor_model` | `deepseek/deepseek-v4.1-flash` | Rewrites the resume, including Skills and any repairs, for each job in aihawk-csv. If the models differ, the app retries with `model` on eligible errors. |
+| `tailor_model` | `deepseek/deepseek-v4.1-flash-1017` | Rewrites the resume, including Skills and any repairs, for each job in aihawk-csv. If the models differ, the app retries with `model` on eligible errors. |
 | `filters.include` | empty | Title words to search for. With no `plan`, each word is one title. AIHawk asks for a resume until there is a CV and at least one of these. Reading a resume writes this and `plan`, and the Settings screen does not offer them: a different search comes from a different resume. |
 | `filters.exclude` | empty | Whole words: a posting whose title has one of them is left out. |
 | `filters.locations` | empty | Places a posting's location must name, as whole words. |
